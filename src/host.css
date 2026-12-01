@@ -18,6 +18,14 @@
 #aca-supported-compliance-button .aca-nav-label {
   display: block; overflow: hidden; padding-right: 12px; white-space: nowrap; text-overflow: ellipsis;
 }
+#aca-gsep-workbook-button {
+  width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 50%; padding: 0; color: #264f63; background: transparent; cursor: pointer;
+}
+#aca-gsep-workbook-button:hover, #aca-gsep-workbook-button:focus-visible {
+  color: #0b6680; background: #dceff4; outline: 2px solid #0b6680; outline-offset: 1px;
+}
+.aca-workbook-icon svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .aca-nav-entry { width: 100%; margin-top: auto !important; padding: 0 !important; list-style: none; }
 .aca-nav-entry.aca-nav-compact .aca-nav-label { display: none; }
 #aca-compliance-overlay {

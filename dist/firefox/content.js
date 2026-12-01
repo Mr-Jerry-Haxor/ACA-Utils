@@ -3,6 +3,7 @@
 
   const api = globalThis.browser ?? globalThis.chrome;
   const BUTTON_ID = 'aca-supported-compliance-button';
+  const WORKBOOK_BUTTON_ID = 'aca-gsep-workbook-button';
   const OVERLAY_ID = 'aca-compliance-overlay';
   const ACTIVE_CLASS = 'aca-dashboard-active';
   let frame = null;
@@ -113,6 +114,41 @@
       menuResizeObserver.observe(sidebar);
     }
     console.info('[ACA-utils] Sidebar button added.');
+    return true;
+  }
+
+  function findSearchControl() {
+    const selectors = [
+      'input[placeholder*="search" i]',
+      'input[aria-label*="search" i]',
+      'app-header input[type="search"]',
+      'app-header .search-bar',
+      'app-header [class*="search"]',
+    ];
+    for (const selector of selectors) {
+      const candidate = [...document.querySelectorAll(selector)].find(visible);
+      if (candidate) return candidate.closest('button') ?? candidate.closest('.search-bar') ?? candidate;
+    }
+    return null;
+  }
+
+  function addWorkbookButton() {
+    if (document.getElementById(WORKBOOK_BUTTON_ID)) return true;
+    const search = findSearchControl();
+    if (!search?.parentElement) return false;
+    const button = document.createElement('button');
+    button.id = WORKBOOK_BUTTON_ID;
+    button.type = 'button';
+    button.className = search.className;
+    button.title = 'Open GSEP Workbook';
+    button.setAttribute('aria-label', 'Open GSEP Workbook and Charts');
+    button.innerHTML = '<span class="aca-workbook-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 16v-4m5 4V8m5 8v-6M6 19h12"/></svg></span>';
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      window.location.assign(api.runtime.getURL('workbook.html'));
+    });
+    search.parentElement.insertBefore(button, search);
     return true;
   }
 
@@ -228,10 +264,12 @@
   addNavigationItem();
   observer = new MutationObserver(() => {
     addNavigationItem();
+    addWorkbookButton();
     if (dashboardOpen && !document.getElementById(OVERLAY_ID)) mountDashboard();
   });
   observer.observe(document.documentElement, { childList: true, subtree: true });
   setTimeout(() => {
     if (!document.getElementById(BUTTON_ID)) console.warn('[ACA-utils] The content script loaded, but the website sidebar was not found.');
   }, 8000);
+  addWorkbookButton();
 })();
