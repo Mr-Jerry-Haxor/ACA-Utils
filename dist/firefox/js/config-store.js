@@ -12,7 +12,8 @@ async function transact(mode, operation) {
       const store = tx.objectStore(STORE);
       const request = operation(store);
       request.onerror = () => reject(request.error);
-      request.onsuccess = () => resolve(request.result);
+      tx.oncomplete = () => resolve(request.result);
+      tx.onabort = () => reject(tx.error ?? new Error('Configuration storage transaction was aborted.'));
       tx.onerror = () => reject(tx.error);
     });
   } finally {

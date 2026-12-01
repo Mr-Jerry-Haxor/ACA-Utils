@@ -688,6 +688,8 @@ function renderConfiguration(inventory) {
     catch (error) { toast(`Import failed: ${error.message}`); }
   });
   saveButton.addEventListener('click', async () => {
+    if (saveButton.disabled) return;
+    saveButton.disabled = true;
     try {
       const includedOrganizations = [...orgList.querySelectorAll('input:checked')].map((input) => input.value);
       const restrictedOrganizations = { 'Boeing Enterprise Security': [...appList.querySelectorAll('input:checked')].map((input) => input.value) };
@@ -712,7 +714,11 @@ function renderConfiguration(inventory) {
       await applyConfig();
       closeModal();
       toast('Supported application configuration saved.');
-    } catch (error) { toast(`Configuration was not saved: ${error.message}`); }
+    } catch (error) {
+      toast(`Configuration was not saved: ${error.message}`);
+    } finally {
+      saveButton.disabled = false;
+    }
   });
   refs['modal-footer'].append(el('div', { class: 'toolbar-group' }, importInput, importButton, exportButton, resetButton), saveButton);
 }
@@ -824,16 +830,22 @@ function inventoryPicker({ value, placeholder, ariaLabel, pickerType, getOptions
     input.setAttribute('aria-expanded', 'true');
     const viewport = visualViewport;
     const viewportLeft = viewport?.offsetLeft ?? 0;
-    const viewportTop = viewport?.offsetTop ?? 0;
     const viewportWidth = viewport?.width ?? innerWidth;
-    const viewportHeight = viewport?.height ?? innerHeight;
+    const contentRect = refs['modal-content'].getBoundingClientRect();
+    const viewportTop = Math.max(viewport?.offsetTop ?? 0, contentRect.top);
+    const viewportBottom = Math.min((viewport?.offsetTop ?? 0) + (viewport?.height ?? innerHeight), contentRect.bottom);
     const inputRect = input.getBoundingClientRect();
     const popupWidth = Math.min(inputRect.width, viewportWidth - 16);
     const popupLeft = Math.max(viewportLeft + 8, Math.min(inputRect.left, viewportLeft + viewportWidth - popupWidth - 8));
-    const belowSpace = viewportTop + viewportHeight - inputRect.bottom - 8;
+    const belowSpace = viewportBottom - inputRect.bottom - 8;
     const aboveSpace = inputRect.top - viewportTop - 8;
     const useAbove = belowSpace < 140 && aboveSpace > belowSpace;
-    const availableHeight = Math.max(72, (useAbove ? aboveSpace : belowSpace) - 3);
+    const availableHeight = (useAbove ? aboveSpace : belowSpace) - 3;
+    if (availableHeight < 36) {
+      suggestions.hidden = true;
+      input.setAttribute('aria-expanded', 'false');
+      return;
+    }
     suggestions.style.left = `${Math.round(popupLeft)}px`;
     suggestions.style.width = `${Math.round(popupWidth)}px`;
     suggestions.style.maxHeight = `${Math.min(235, Math.round(availableHeight))}px`;
