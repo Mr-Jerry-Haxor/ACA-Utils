@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GSEP Workbook</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="workbook.css">
+</head>
+<body>
+  <header class="dashboard-header">
+    <div><p class="eyebrow">ACA-utils</p><h1>GSEP Workbook</h1><p id="workbook-status" role="status">Opening workbook…</p></div>
+    <a class="button button-secondary" href="dashboard.html">Back to dashboard</a>
+  </header>
+  <main>
+    <div class="workbook-tools">
+      <label>Task list <select id="scope"><option value="true">Active</option><option value="false">Inactive</option></select></label>
+      <button id="fetch" class="button button-primary" type="button">Refresh first page</button>
+      <button id="more" class="button" type="button">Fetch next page</button>
+      <button id="fetch-remaining" class="button" type="button">Fetch remaining pages</button>
+      <button id="stop-fetch" class="button" type="button" hidden>Stop fetching</button>
+      <label>Load a task capture <input id="import-har" type="file" accept=".har"></label>
+    </div>
+    <nav class="workbook-tools" aria-label="Workbook views">
+      <button class="button" type="button" data-view="sheet">Worksheet</button>
+      <button class="button" type="button" data-view="pivot">Pivot table</button>
+      <button class="button" type="button" data-view="charts">Charts</button>
+    </nav>
+    <section id="sheet">
+      <div class="workbook-tools">
+        <label>Search <input id="search" type="search"></label>
+        <button id="clear" class="button" type="button">Clear filters</button>
+        <button id="add-row" class="button" type="button">Add row</button>
+        <button id="undo-edit" class="button" type="button" disabled>Undo edit</button>
+        <button id="redo-edit" class="button" type="button" disabled>Redo edit</button>
+        <button id="add-column" class="button" type="button">Add column</button>
+        <button id="manage-columns" class="button" type="button">Column settings</button>
+        <button id="restore-rows" class="button" type="button">Restore hidden rows</button>
+        <button id="export" class="button" type="button">Export Excel</button>
+      </div>
+      <div id="grid" class="workbook-grid" tabindex="0" aria-label="Task worksheet"></div>
+      <p class="feature-note">Enter formulas such as =SUM(A1:A5) in text cells. Formula addresses use the worksheet row numbers and column letters.</p>
+      <p class="feature-note">Use Tab or Shift+Tab across cells. In text cells, Enter moves down and Shift+Enter moves up.</p>
+      <p class="feature-note">Click a column heading to sort. Shift-click another heading to add a sort level.</p>
+      <div class="workbook-tools">
+        <button id="previous" class="button" type="button">Previous</button>
+        <span id="page"></span>
+        <button id="next" class="button" type="button">Next</button>
+      </div>
+    </section>
+    <section id="pivot" hidden>
+      <p class="feature-note">Select a result to inspect the contributing rows.</p>
+      <div class="workbook-tools">
+        <label>Rows <select id="pivot-row"></select></label>
+        <label>Columns <select id="pivot-column"></select></label>
+        <label>Values <select id="pivot-value"></select></label>
+        <label>Summarize by <select id="aggregation"><option>Count</option><option>Sum</option><option>Average</option><option>Minimum</option><option>Maximum</option></select></label>
+        <button id="export-pivot" class="button" type="button">Export pivot</button>
+      </div>
+      <div id="pivot-grid" class="workbook-grid" tabindex="0" aria-label="Pivot results"></div>
+    </section>
+    <section id="charts" hidden aria-label="Task metrics">
+      <div class="workbook-tools">
+        <label>Chart group <select id="chart-column"></select></label>
+        <label>Value field <select id="chart-value"></select></label>
+        <label>Summarize by <select id="chart-aggregation"><option>Count</option><option>Sum</option><option>Average</option><option>Minimum</option><option>Maximum</option></select></label>
+      </div>
+      <div id="chart-grid"></div>
+    </section>
+  </main>
+  <dialog id="column-dialog" aria-labelledby="column-dialog-title">
+    <form id="column-form">
+      <h2 id="column-dialog-title">Add column</h2>
+      <label>Column name <input id="column-name" required maxlength="80"></label>
+      <label>Allowed values, one per line <textarea id="column-options" rows="5"></textarea></label>
+      <p class="feature-note">Leave the list empty for free text. Existing values stay in their cells when choices change.</p>
+      <div class="workbook-tools"><button id="save-column" class="button button-primary">Add column</button><button id="cancel-column" class="button" type="button">Cancel</button></div>
+    </form>
+  </dialog>
+  <dialog id="columns-dialog">
+    <form method="dialog">
+      <h2>Column settings</h2>
+      <p>Choose which columns are visible and how numeric values are displayed. Enter percentages as fractions, such as 0.25 for 25%.</p>
+      <label><input id="freeze-first-column" type="checkbox"> Freeze the first visible column</label>
+      <div id="column-list"></div>
+      <button class="button" type="submit">Done</button>
+    </form>
+  </dialog>
+  <script type="module" src="js/workbook.js"></script>
+  <dialog id="value-filter-dialog" aria-labelledby="value-filter-title">
+    <h2 id="value-filter-title"></h2>
+    <label>Find values <input id="value-filter-search" type="search"></label>
+    <div class="workbook-tools">
+      <button id="select-values" class="button" type="button">Select matches</button>
+      <button id="unselect-values" class="button" type="button">Deselect matches</button>
+    </div>
+    <p id="value-filter-count" role="status"></p>
+    <div id="value-filter-list"></div>
+    <div class="workbook-tools">
+      <button id="value-filter-prev" class="button" type="button">Previous values</button>
+      <button id="value-filter-next" class="button" type="button">Next values</button>
+    </div>
+    <div class="workbook-tools">
+      <button id="apply-values" class="button button-primary" type="button">Apply filter</button>
+      <button id="clear-values" class="button" type="button">Clear filter</button>
+      <button id="cancel-values" class="button" type="button">Cancel</button>
+    </div>
+  </dialog>
+  <dialog id="pivot-detail-dialog" aria-labelledby="pivot-detail-title">
+    <h2 id="pivot-detail-title">Pivot detail</h2>
+    <p id="pivot-detail-count" role="status"></p>
+    <div id="pivot-detail-grid" class="workbook-grid" tabindex="0" aria-label="Contributing tasks"></div>
+    <div class="workbook-tools">
+      <button id="pivot-detail-prev" class="button" type="button">Previous</button>
+      <button id="pivot-detail-next" class="button" type="button">Next</button>
+      <button id="pivot-detail-export" class="button" type="button">Export detail</button>
+      <form method="dialog"><button class="button" type="submit">Close</button></form>
+    </div>
+  </dialog>
+</body>
+</html>

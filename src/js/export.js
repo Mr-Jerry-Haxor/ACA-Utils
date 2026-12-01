@@ -1,5 +1,6 @@
 const encoder = new TextEncoder();
 const CRC_TABLE = buildCrcTable();
+const NUMBER_FORMATS = [['integer', 1], ['decimal', 2], ['percent', 10]];
 
 export function exportExcel(rows, columns, filename, exportedAt = new Date()) {
   download(createXlsxBlob(rows, columns, exportedAt), buildExcelFilename(filename, exportedAt));
@@ -10,13 +11,14 @@ export function createXlsxBlob(rows, columns, exportedAt = new Date()) {
   const lastRow = Math.max(1, rows.length + 1);
   const sheetRows = [
     worksheetRow(1, columns.map((column) => column.label), true),
-    ...rows.map((row, index) => worksheetRow(index + 2, columns.map((column) => rawValue(row, column)), false)),
+    ...rows.map((row, index) => worksheetRow(index + 2, columns.map((column) => rawValue(row, column)), false, columns)),
   ].join('');
   const widths = columns.map((column) => {
     const values = rows.slice(0, 500).map((row) => String(rawValue(row, column) ?? '').length);
     return Math.min(50, Math.max(10, column.label.length + 2, ...values) + 1);
   });
   const timestamp = exportedAt.toISOString();
+  const choices = exportChoices(columns, lastRow);
   const entries = [
     ['[Content_Types].xml', contentTypesXml()],
     ['_rels/.rels', rootRelationshipsXml()],
@@ -24,10 +26,49 @@ export function createXlsxBlob(rows, columns, exportedAt = new Date()) {
     ['docProps/core.xml', corePropertiesXml(timestamp)],
     ['xl/workbook.xml', workbookXml()],
     ['xl/_rels/workbook.xml.rels', workbookRelationshipsXml()],
-    ['xl/styles.xml', stylesXml()],
+    ['xl/styles.xml', stylesXml().replace('<cellXfs count="2">', '<cellXfs count="5">').replace('</cellXfs>',
+      NUMBER_FORMATS.map(([, id]) => `<xf numFmtId="${id}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>`).join('') + '</cellXfs>')],
     ['xl/worksheets/sheet1.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:${lastColumn}${lastRow}"/><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/><cols>${widths.map((width, index) => `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`).join('')}</cols><sheetData>${sheetRows}</sheetData><autoFilter ref="A1:${lastColumn}${lastRow}"/></worksheet>`],
   ];
+  if (choices) {
+    const replaceEntry = (name, before, after) => {
+      const entry = entries.find(([filename]) => filename === name);
+      entry[1] = entry[1].replace(before, after);
+    };
+    replaceEntry('[Content_Types].xml', '</Types>', '<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>');
+    replaceEntry('xl/workbook.xml', '</sheets>', `<sheet name="Workbook choices" sheetId="2" state="hidden" r:id="rId3"/></sheets><definedNames>${choices.names}</definedNames>`);
+    replaceEntry('xl/_rels/workbook.xml.rels', '</Relationships>', '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>');
+    replaceEntry('xl/worksheets/sheet1.xml', '</worksheet>', `${choices.validation}</worksheet>`);
+    entries.push(['xl/worksheets/sheet2.xml', `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${choices.rows}</sheetData></worksheet>`]);
+  }
   return new Blob([createZip(entries, exportedAt)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+
+function exportChoices(columns, lastRow) {
+  const lists = columns.flatMap((column, index) => {
+    if (!Array.isArray(column.options)) return [];
+    const values = [...new Set(column.options.filter((value) => typeof value === 'string' && value !== ''))].slice(0, 1048576);
+    return values.length ? [{ index, values }] : [];
+  });
+  if (!lists.length) return null;
+  const rows = [];
+  const names = [];
+  const validations = [];
+  for (const [listIndex, { index, values }] of lists.entries()) {
+    const source = columnName(listIndex + 1);
+    const target = columnName(index + 1);
+    const rangeName = `WorkbookChoices_${listIndex + 1}`;
+    names.push(`<definedName name="${rangeName}">'Workbook choices'!$${source}$1:$${source}$${values.length}</definedName>`);
+    validations.push(`<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="${target}2:${target}${Math.max(2, lastRow)}"><formula1>${rangeName}</formula1></dataValidation>`);
+    values.forEach((value, index) => {
+      (rows[index] ??= []).push(worksheetCell(index + 1, listIndex + 1, value, false));
+    });
+  }
+  return {
+    names: names.join(''),
+    rows: rows.map((cells, index) => `<row r="${index + 1}">${cells.join('')}</row>`).join(''),
+    validation: `<dataValidations count="${validations.length}">${validations.join('')}</dataValidations>`,
+  };
 }
 
 export function buildExcelFilename(filename, exportedAt = new Date()) {
@@ -48,15 +89,19 @@ function rawValue(row, column) {
   return typeof column.value === 'function' ? column.value(row) : row[column.key];
 }
 
-function worksheetRow(rowNumber, values, header) {
-  const cells = values.map((value, index) => worksheetCell(rowNumber, index + 1, value, header)).join('');
+function worksheetRow(rowNumber, values, header, columns = []) {
+  const cells = values.map((value, index) => worksheetCell(rowNumber, index + 1, value, header, columns[index]?.numberFormat)).join('');
   return `<row r="${rowNumber}">${cells}</row>`;
 }
 
-function worksheetCell(rowNumber, columnNumber, value, header) {
+function worksheetCell(rowNumber, columnNumber, value, header, numberFormat) {
   const reference = `${columnName(columnNumber)}${rowNumber}`;
   const style = header ? ' s="1"' : '';
-  if (!header && typeof value === 'number' && Number.isFinite(value)) return `<c r="${reference}"${style}><v>${value}</v></c>`;
+  const format = NUMBER_FORMATS.findIndex(([key]) => key === numberFormat);
+  if (!header && typeof value === 'number' && Number.isFinite(value)) {
+    const numberStyle = format < 0 ? '' : ` s="${format + 2}"`;
+    return `<c r="${reference}"${numberStyle}><v>${value}</v></c>`;
+  }
   if (!header && typeof value === 'boolean') return `<c r="${reference}" t="b"${style}><v>${value ? 1 : 0}</v></c>`;
   const text = Array.isArray(value) ? value.join('; ') : String(value ?? '');
   return `<c r="${reference}" t="inlineStr"${style}><is><t xml:space="preserve">${xml(text.slice(0, 32767))}</t></is></c>`;

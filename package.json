@@ -6,6 +6,7 @@
   "scripts": {
     "test": "node --test",
     "verify:har": "node scripts/verify-har.mjs",
+    "verify:gsep-har": "node scripts/verify-gsep-har.mjs",
     "verify:esats-har": "node scripts/verify-esats-har.mjs",
     "verify:analysis": "node scripts/verify-analysis.mjs",
     "build": "node scripts/build.mjs",

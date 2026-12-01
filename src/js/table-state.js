@@ -16,11 +16,16 @@ export function applyTableState(rows, columns, { globalSearch = '', columnSearch
       return selection.has(filterValueKey(displayValue(row, column)));
     });
   });
-  if (!sort || !['asc', 'desc'].includes(sort.direction) || !columns[sort.columnIndex]) return filtered;
-  const column = columns[sort.columnIndex];
+  const ordering = (Array.isArray(sort) ? sort : [sort]).filter((rule) =>
+    rule && ['asc', 'desc'].includes(rule.direction) && columns[rule.columnIndex]);
+  if (!ordering.length) return filtered;
   return filtered.map((row, index) => ({ row, index })).sort((left, right) => {
-    const comparison = compareValues(displayValue(left.row, column), displayValue(right.row, column), sort.direction);
-    return comparison || left.index - right.index;
+    for (const { columnIndex, direction } of ordering) {
+      const column = columns[columnIndex];
+      const comparison = compareValues(displayValue(left.row, column), displayValue(right.row, column), direction);
+      if (comparison) return comparison;
+    }
+    return left.index - right.index;
   }).map(({ row }) => row);
 }
 

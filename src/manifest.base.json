@@ -8,6 +8,7 @@
     "https://scorecard-ui.tas-ewd.apps.boeing.com/*",
     "https://scorecard-api.tas-ewd.apps.boeing.com/*",
     "https://esats.web.boeing.com/*",
+    "https://boeing.service-now.com/*",
     "https://service-gateway.tas-phx.apps.boeing.com/*"
   ],
   "content_scripts": [
@@ -26,7 +27,7 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["dashboard.html", "styles.css", "js/*.js"],
+      "resources": ["dashboard.html", "workbook.html", "styles.css", "workbook.css", "js/*.js"],
       "matches": ["https://scorecard-ui.tas-ewd.apps.boeing.com/*"]
     },
     {

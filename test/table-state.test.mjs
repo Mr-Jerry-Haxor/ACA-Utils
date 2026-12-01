@@ -14,6 +14,11 @@ const rows = [
   { name: 'Bravo', manager: 'Kim', count: '', due: '' },
 ];
 
+test('multi-column sorting applies secondary rules only within primary ties', () => {
+  const ordering = [{ columnIndex: 1, direction: 'asc' }, { columnIndex: 0, direction: 'desc' }];
+  assert.deepEqual(applyTableState(rows, columns, { sort: ordering }).map(({ name }) => name), ['Bravo', 'Alpha', 'Zulu']);
+});
+
 test('global and per-column searches combine without changing the source rows', () => {
   const result = applyTableState(rows, columns, {
     globalSearch: 'a',

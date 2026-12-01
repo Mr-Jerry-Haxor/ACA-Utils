@@ -1,0 +1,258 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { isGsepTaskQuery } from '../src/js/workbook-data.js';
+
+const directory = 'research data';
+const captures = existsSync(directory) ? await fs.readdir(directory) : [];
+const name = process.argv[2] ?? captures.find((file) => /^GSEP.*\.har$/i.test(file));
+if (!name) {
+  console.log('GSEP capture absent. Browser replay skipped.');
+  process.exit(0);
+}
+const browser = process.env.ACA_TEST_BROWSER ?? 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+if (!existsSync(browser)) throw new Error('Set ACA_TEST_BROWSER to a Chromium browser executable for GSEP replay.');
+const har = JSON.parse(await fs.readFile(path.join(directory, name), 'utf8'));
+const entries = har.log.entries.filter(({ request, response }) => {
+  const url = new URL(request.url);
+  return url.origin === 'https://boeing.service-now.com' && url.pathname === '/task_list.do' && response.status === 200;
+}).map(({ request, response }) => ({
+  request: { url: 'https://boeing.service-now.com/task_list.do' },
+  response: { status: response.status, content: { text: response.content.text, encoding: response.content.encoding } },
+}));
+const replayPages = new Map();
+for (const entry of entries) {
+  const { text, encoding } = entry.response.content;
+  if (!text) continue;
+  const html = encoding === 'base64' ? Buffer.from(text, 'base64').toString('utf8') : text;
+  const table = html.match(/<table\b[^>]*\bid="task_table"[^>]*>/i)?.[0];
+  const query = table?.match(/\bquery="([^"]*)"/)?.[1];
+  const first = table?.match(/\bfirst_row="(\d+)"/)?.[1];
+  for (const scope of ['true', 'false']) {
+    if (first && isGsepTaskQuery(query, scope)) replayPages.set(`/replay/${scope}/${first}`, html);
+  }
+}
+const content = new Map([
+  ['/capture', ['application/json', JSON.stringify({ log: { entries } })]],
+  ['/workbook-data.js', ['text/javascript', await fs.readFile('src/js/workbook-data.js')]],
+  ['/workbook-store.js', ['text/javascript', await fs.readFile('src/js/workbook-store.js')]],
+  ['/', ['text/html', `<!doctype html><output>WAITING</output><script type="module">
+    import { readTaskCapture, pivotTasks } from '/workbook-data.js';
+    import { workbookStorage } from '/workbook-store.js';
+    const output = document.querySelector('output');
+    async function waitFor(predicate, message) {
+      for (let attempt = 0; attempt < 120; attempt++) {
+        if (predicate()) return;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      throw new Error(message);
+    }
+    async function exerciseWorkbook(capture, activeCount) {
+      const frame = document.createElement('iframe');
+      frame.src = '/workbook.html';
+      document.body.append(frame);
+      function element(id) { return frame.contentDocument?.getElementById(id); }
+      async function ready() {
+        await waitFor(() => element('workbook-status')?.textContent.includes('local rows'), 'Workbook did not open.');
+      }
+      await ready();
+      element('fetch').click();
+      await waitFor(() => !element('fetch').disabled, 'First-page fetch did not finish.');
+      if (!(await workbookStorage('true'))?.rows.length) throw new Error('First-page fetch did not persist source rows.');
+      element('fetch-remaining').click();
+      await waitFor(() => !element('fetch').disabled, 'Remaining-page fetch did not finish.');
+      const paged = await workbookStorage('true');
+      if (paged.rows.length !== activeCount || paged.next !== activeCount + 1) {
+        throw new Error('Pagination did not preserve all captured pages and the resume position.');
+      }
+      const win = frame.contentWindow;
+      const files = new win.DataTransfer();
+      files.items.add(new win.File([JSON.stringify(capture)], 'capture.har', { type: 'application/json' }));
+      element('import-har').files = files.files;
+      element('import-har').dispatchEvent(new win.Event('change'));
+      await waitFor(() => element('workbook-status').textContent.includes(activeCount + ' of'), 'HAR import did not populate the worksheet.');
+      element('add-column').click();
+      element('column-name').value = 'QA status';
+      element('column-options').value = 'Ready' + String.fromCharCode(10) + 'Review';
+      element('column-form').requestSubmit();
+      element('manage-columns').click();
+      const width = frame.contentDocument.querySelector('input[aria-label="Width for QA status"]');
+      width.value = '240';
+      width.dispatchEvent(new win.Event('change'));
+      element('freeze-first-column').click();
+      element('columns-dialog').close();
+      const resized = frame.contentDocument.querySelector('td select[aria-label="QA status"]');
+      if (resized.getBoundingClientRect().width !== 240 || !element('grid').querySelector('.freeze-first-column')) {
+        throw new Error('Column width or freeze settings did not apply.');
+      }
+      const cell = frame.contentDocument.querySelector('td select[aria-label="QA status"]');
+      if (!cell || cell.options.length !== 3) throw new Error('Custom dropdown choices did not render.');
+      cell.focus();
+      cell.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+      const nextRow = cell.closest('tr').nextElementSibling;
+      if (frame.contentDocument.activeElement !== nextRow.querySelector('[data-sheet-cell]')) throw new Error('Tab navigation did not wrap to the next row.');
+      cell.value = 'Ready';
+      cell.dispatchEvent(new win.Event('change'));
+      element('undo-edit').click();
+      if (frame.contentDocument.querySelector('td select[aria-label="QA status"]').value !== '') throw new Error('Undo did not restore the original cell.');
+      element('redo-edit').click();
+      if (frame.contentDocument.querySelector('td select[aria-label="QA status"]').value !== 'Ready') throw new Error('Redo did not restore the edit.');
+      frame.contentDocument.querySelector('button[aria-label="Filter QA status values"]').click();
+      element('unselect-values').click();
+      const search = element('value-filter-search');
+      search.value = 'Ready';
+      search.dispatchEvent(new win.Event('input'));
+      element('select-values').click();
+      element('apply-values').click();
+      if (!element('page').textContent.includes('1 matching rows')) throw new Error('Value filter did not isolate the edited task.');
+      frame.contentDocument.querySelector('[data-view="pivot"]').click();
+      if (!element('pivot-grid').querySelector('tfoot')?.textContent.includes('Grand total')) throw new Error('Pivot totals were absent.');
+      element('pivot-grid').querySelector('tfoot .pivot-drill').click();
+      if (!element('pivot-detail-dialog').open || !element('pivot-detail-count').textContent.includes('of 1 contributing rows')) {
+        throw new Error('Pivot drill-down did not reconcile with the filtered count.');
+      }
+      element('pivot-detail-dialog').close();
+      frame.contentDocument.querySelector('[data-view="sheet"]').click();
+      element('add-column').click();
+      element('column-name').value = 'QA effort';
+      element('column-form').requestSubmit();
+      const effort = frame.contentDocument.querySelector('td input[aria-label="QA effort"]');
+      effort.value = '=2+3';
+      effort.dispatchEvent(new win.Event('change'));
+      frame.contentDocument.querySelector('[data-view="charts"]').click();
+      if (!element('chart-grid').textContent.includes('1 matching tasks')) throw new Error('Charts ignored the worksheet filter.');
+      for (const [id, label] of [['chart-column', 'QA status'], ['chart-value', 'QA effort'], ['chart-aggregation', 'Sum']]) {
+        const select = element(id);
+        select.value = [...select.options].find((option) => option.textContent === label).value;
+        select.dispatchEvent(new win.Event('change'));
+      }
+      const chart = [...element('chart-grid').querySelectorAll('article')]
+        .find((article) => article.querySelector('h2')?.textContent === 'Sum of QA effort by QA status');
+      if (chart?.querySelector('meter')?.value !== 5) throw new Error('Custom chart did not aggregate the formula value.');
+      await waitFor(() => element('workbook-status').textContent.includes('local rows'), 'Workbook status was unavailable.');
+      for (let attempt = 0; attempt < 120; attempt++) {
+        const settings = await workbookStorage('view:true');
+        const saved = await workbookStorage('true');
+        if (settings?.view === 'charts' && Object.values(saved.edits ?? {}).some((edit) => Object.values(edit).includes('Ready'))) break;
+        if (attempt === 119) throw new Error('Workbook edits and view were not persisted.');
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      const reloaded = new Promise((resolve) => frame.addEventListener('load', resolve, { once: true }));
+      frame.contentWindow.location.reload();
+      await reloaded;
+      await ready();
+      if (element('charts').hidden || !element('chart-grid').textContent.includes('1 matching tasks')) {
+        throw new Error('The filtered chart view did not survive a reload.');
+      }
+    }
+    try {
+      const capture = await (await fetch('/capture')).json();
+      const counts = [];
+      for (const scope of ['true', 'false']) {
+        const data = readTaskCapture(capture, scope);
+        if (!data.columns.some(({ key }) => key === 'number') || data.rows.length < 100 ||
+            data.next !== data.rows.length + 1 || data.total <= data.rows.length) throw new Error('Unexpected capture coverage.');
+        const key = 'replay:' + scope;
+        await workbookStorage(key, data);
+        const stored = await workbookStorage(key);
+        const pivot = pivotTasks(stored.rows.map(({ values }) => values), 'assignment_group', 'state', '', 'Count', { totals: true });
+        if (pivot.grandTotal !== data.rows.length) throw new Error('Stored rows and pivot do not reconcile.');
+        counts.push(data.rows.length + '/' + data.total);
+      }
+      await exerciseWorkbook(capture, Number(counts[0].split('/')[0]));
+      output.textContent = 'GSEP_REPLAY_PASS ' + counts.join(' ');
+    } catch (error) {
+      output.textContent = 'GSEP_REPLAY_FAIL ' + error.message;
+    }
+    await fetch('/result', { method: 'POST', body: output.textContent });
+  </script>`]],
+]);
+for (const file of ['workbook.html', 'workbook.css', 'styles.css']) {
+  let body = await fs.readFile('src/' + file, 'utf8');
+  if (file === 'workbook.html') body = body.replace('<head>', '<head><script src="/replay-fetch.js"></script>');
+  content.set('/' + file, [file.endsWith('.html') ? 'text/html' : 'text/css', body]);
+}
+content.set('/replay-fetch.js', ['text/javascript', `
+  const originalFetch = window.fetch.bind(window);
+  window.fetch = async (target, options) => {
+    const url = new URL(target, location.href);
+    if (url.origin !== 'https://boeing.service-now.com') return originalFetch(target, options);
+    const post = options.method === 'POST';
+    const params = post ? options.body : url.searchParams;
+    const scope = params.get('sysparm_query')?.match(/^active=(true|false)/)?.[1];
+    const first = params.get('sysparm_first_row');
+    if (url.pathname !== '/task_list.do' || !scope || !first || params.get('sysparm_view') !== 'catalog') {
+      throw new Error('Unexpected task request.');
+    }
+    if (options.credentials !== 'include') throw new Error('Missing session credentials mode.');
+    if (post && (params.get('sysparm_ck') !== 'local-replay-token-000' || params.get('sysparm_refresh') !== 'true' || options.redirect !== 'error')) {
+      throw new Error('The native-list refresh did not use the current test-session token.');
+    }
+    const ignoredOffset = !post && Number(first) > 1;
+    const result = await originalFetch('/replay/' + scope + '/' + (ignoredOffset ? '1' : first), { signal: options.signal });
+    return {
+      ok: result.ok, url: url.href,
+      text: async () => (ignoredOffset ? '<script>var g_ck = "local-replay-token-000";</script>' : '') + await result.text(),
+    };
+  };
+`]);
+for (const file of await fs.readdir('src/js')) {
+  if (file.endsWith('.js')) content.set('/js/' + file, ['text/javascript', await fs.readFile('src/js/' + file)]);
+}
+let receiveResult;
+const replayResult = new Promise((resolve) => { receiveResult = resolve; });
+const server = http.createServer((request, response) => {
+  if (request.method === 'POST' && request.url === '/result') {
+    let result = '';
+    request.setEncoding('utf8');
+    request.on('data', (chunk) => { if (result.length < 1024) result += chunk; });
+    request.on('end', () => { response.writeHead(204).end(); receiveResult(result); });
+    return;
+  }
+  const route = content.get(request.url) ?? (replayPages.has(request.url) ? ['text/plain', replayPages.get(request.url)] : null);
+  if (!route) { response.writeHead(404).end(); return; }
+  response.writeHead(200, {
+    'Content-Type': route[0],
+    'Cache-Control': 'no-store',
+    'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; object-src 'none'",
+  }).end(route[1]);
+});
+await new Promise((resolve, reject) => {
+  server.once('error', reject);
+  server.listen(0, '127.0.0.1', resolve);
+});
+// An isolated profile keeps replay data out of the user's browser profile.
+const profile = await fs.mkdtemp(path.resolve('.tmp/gsep-replay-'));
+try {
+  const child = spawn(browser, [
+      '--headless', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+      '--disable-background-networking',
+      `--user-data-dir=${profile}`, `http://127.0.0.1:${server.address().port}/`,
+  ], { windowsHide: true, stdio: 'ignore' });
+  const closed = new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', (code) => resolve(`Browser exited with code ${code} before replay completed.`));
+  });
+  let timer;
+  let result;
+  try {
+    result = await Promise.race([replayResult, closed, new Promise((resolve) => {
+      timer = setTimeout(() => resolve('Browser replay timed out.'), 35000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+    child.kill();
+    await closed.catch(() => {});
+  }
+  const passed = result.match(/^GSEP_REPLAY_PASS ([\d/ ]+)$/);
+  if (!passed) throw new Error(result);
+  console.log(`GSEP browser replay verified active and inactive coverage: ${passed[1]}.`);
+} finally {
+  server.close();
+  const resolved = path.resolve(profile);
+  if (path.dirname(resolved) === path.resolve('.tmp') && path.basename(resolved).startsWith('gsep-replay-')) {
+    await fs.rm(resolved, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+  }
+}
