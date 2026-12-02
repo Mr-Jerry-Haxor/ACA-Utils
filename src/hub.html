@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ACA-utils Dashboards</title>
+  <link rel="stylesheet" href="workbook.css">
+  <style>
+    body{height:100vh;display:flex;flex-direction:column;overflow:hidden;background:#f1f5f7}
+    .hub-top{display:flex;align-items:center;gap:1rem;padding:.65rem 1rem;background:#173f56;color:#fff;box-shadow:0 2px 8px #102c3c33}
+    .hub-brand{font-weight:800;white-space:nowrap}.hub-tabs{display:flex;gap:.4rem;overflow:auto}
+    .hub-tab{border:1px solid #ffffff55;border-radius:5px;padding:.55rem .8rem;color:#fff;background:transparent;cursor:pointer;white-space:nowrap}
+    .hub-tab[aria-selected=true]{color:#173f56;background:#fff}
+    .hub-body{position:relative;flex:1;min-height:0}.hub-frame{position:absolute;inset:0;width:100%;height:100%;border:0;background:#f6f8fa}
+    .hub-loading{position:absolute;inset:0;z-index:2;display:grid;place-items:center;color:#31586d;background:#f1f5f7}
+  </style>
+</head>
+<body>
+  <nav class="hub-top" aria-label="ACA-utils dashboards">
+    <span class="hub-brand">ACA-utils</span>
+    <div class="hub-tabs" role="tablist">
+      <button class="hub-tab" role="tab" aria-selected="true" data-dashboard="scorecard">Scorecard</button>
+      <button class="hub-tab" role="tab" aria-selected="false" data-dashboard="esats">ESATS</button>
+      <button class="hub-tab" role="tab" aria-selected="false" data-dashboard="gsep">GSEP Workbook</button>
+    </div>
+    <span id="hub-auth-status" role="status" style="margin-left:auto;font-size:.8rem">Select a dashboard</span>
+  </nav>
+  <main class="hub-body"><div id="hub-loading" class="hub-loading">Loading dashboard…</div></main>
+  <script type="module" src="js/hub.js"></script>
+</body>
+</html>

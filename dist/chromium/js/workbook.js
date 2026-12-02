@@ -1,4 +1,4 @@
-import { fetchTaskPage, pivotTasks, readTaskCapture } from './workbook-data.js';
+import { fetchTaskPage, pivotTasks } from './workbook-data.js';
 import { workbookStorage } from './workbook-store.js';
 import { assignWorksheetSlots } from './workbook-addresses.js';
 import { applyCellCommand, recordCellChanges } from './workbook-history.js';
@@ -55,7 +55,6 @@ async function run(action) {
   if (busy) return;
   busy = true;
   $('scope').disabled = true;
-  $('import-har').disabled = true;
   $('sheet').inert = true;
   $('pivot').inert = $('charts').inert = true;
   $('fetch').disabled = $('more').disabled = $('fetch-remaining').disabled = true;
@@ -64,7 +63,6 @@ async function run(action) {
     busy = false;
     $('scope').disabled = false;
     $('scope').value = scope;
-    $('import-har').disabled = false;
     $('sheet').inert = false;
     $('pivot').inert = $('charts').inert = false;
     render();
@@ -120,15 +118,48 @@ function restoreView(settings) {
 }
 
 function loadScope() {
+  return run(loadScopeData);
+}
+
+async function loadScopeData() {
+  await Promise.allSettled([writes, preferenceWrites]);
+  const selectedScope = $('scope').value;
+  const [savedBook, settings] = await Promise.all([workbookStorage(selectedScope), workbookStorage(`view:${selectedScope}`)]);
+  book = savedBook ?? { columns: [], rows: [], custom: [], manual: [], edits: {}, next: null, total: null };
+  scope = selectedScope;
+  undoStack.length = redoStack.length = 0;
+  restoreView(settings);
+  showCoverage();
+  render();
+}
+
+async function refreshBothTaskLists() {
   return run(async () => {
-    await Promise.allSettled([writes, preferenceWrites]);
-    const selectedScope = $('scope').value;
-    const [savedBook, settings] = await Promise.all([workbookStorage(selectedScope), workbookStorage(`view:${selectedScope}`)]);
-    book = savedBook ?? { columns: [], rows: [], custom: [], manual: [], edits: {}, next: null, total: null };
-    scope = selectedScope;
-    undoStack.length = redoStack.length = 0;
-    restoreView(settings);
-    showCoverage();
+    fetchController = new AbortController();
+    $('stop-fetch').hidden = false;
+    try {
+      for (const taskScope of ['true', 'false']) {
+        report(`Refreshing ${taskScope === 'true' ? 'active' : 'inactive'} ServiceNow tasks…`);
+        const [stored, data] = await Promise.all([
+          workbookStorage(taskScope),
+          fetchTaskPage(taskScope === 'true', 1, fetchController.signal),
+        ]);
+        const nextBook = stored ?? { columns: [], rows: [], custom: [], manual: [], edits: {}, next: null, total: null };
+        nextBook.columns = data.columns;
+        nextBook.rows = data.rows;
+        nextBook.total = data.total;
+        nextBook.next = data.next;
+        nextBook.refreshedAt = new Date().toISOString();
+        await workbookStorage(taskScope, nextBook);
+      }
+      await loadScopeData();
+    } catch (error) {
+      if (!fetchController.signal.aborted) report(`Live refresh failed. Showing saved workbook data. ${error.message}`);
+      if (!book) await loadScopeData();
+    } finally {
+      fetchController = undefined;
+      $('stop-fetch').hidden = true;
+    }
   });
 }
 
@@ -665,26 +696,16 @@ function monthLabel(value) {
 }
 
 bind('scope', 'change', loadScope);
+document.getElementById('close-workbook').addEventListener('click', () => {
+  if (new URLSearchParams(location.search).has('embedded')) parent.postMessage({ source: 'aca-gsep-workbook', type: 'close' }, '*');
+  else location.assign('dashboard.html');
+});
 bind('undo-edit', 'click', () => replayEdit(true));
 bind('redo-edit', 'click', () => replayEdit(false));
 bind('fetch', 'click', () => fetchPage(true));
 bind('more', 'click', () => fetchPage(false));
 bind('fetch-remaining', 'click', () => fetchPage(false, true));
 bind('stop-fetch', 'click', () => fetchController?.abort());
-bind('import-har', 'change', (event) => {
-  const file = event.target.files[0];
-  event.target.value = '';
-  if (!file) return;
-  run(async () => {
-    report('Reading task pages from the capture…');
-    const data = readTaskCapture(JSON.parse(await file.text()), scope);
-    Object.assign(book, { columns: data.columns, rows: data.rows, total: data.total, next: data.next });
-    resetFilters();
-    rememberView();
-    await persist();
-    showCoverage();
-  });
-});
 bind('search', 'input', () => { page = 0; rememberView(); render(); });
 bind('clear', 'click', () => { resetFilters(); rememberView(); render(); });
 bind('previous', 'click', () => { page--; render(); });
@@ -824,4 +845,4 @@ for (const button of document.querySelectorAll('[data-view]')) {
     render();
   };
 }
-loadScope();
+refreshBothTaskLists();

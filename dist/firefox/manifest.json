@@ -2,8 +2,10 @@
   "manifest_version": 3,
   "name": "ACA-utils",
   "version": "1.0.0",
-  "description": "Adds separate supported-application dashboards to the IT Compliance Scorecard and ESATS.",
-  "permissions": [],
+  "description": "Central Scorecard, ESATS, and GSEP dashboards.",
+  "permissions": [
+    "tabs"
+  ],
   "host_permissions": [
     "https://scorecard-ui.tas-ewd.apps.boeing.com/*",
     "https://scorecard-api.tas-ewd.apps.boeing.com/*",
@@ -35,15 +37,25 @@
         "esats-content.js"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://boeing.service-now.com/*"
+      ],
+      "css": [
+        "workbook-host.css"
+      ],
+      "js": [
+        "workbook-content.js"
+      ],
+      "run_at": "document_idle"
     }
   ],
   "web_accessible_resources": [
     {
       "resources": [
         "dashboard.html",
-        "workbook.html",
         "styles.css",
-        "workbook.css",
         "js/*.js"
       ],
       "matches": [
@@ -59,8 +71,22 @@
       "matches": [
         "https://esats.web.boeing.com/*"
       ]
+    },
+    {
+      "resources": [
+        "workbook.html",
+        "workbook.css",
+        "styles.css",
+        "js/*.js"
+      ],
+      "matches": [
+        "https://boeing.service-now.com/*"
+      ]
     }
   ],
+  "action": {
+    "default_title": "Open ACA-utils dashboards"
+  },
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'"
   },
@@ -74,5 +100,10 @@
         ]
       }
     }
+  },
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
   }
 }

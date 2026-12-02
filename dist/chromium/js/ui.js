@@ -7,7 +7,7 @@ import { applyTableState, nextSort, uniqueColumnValues } from './table-state.js'
 import { findInventoryMatch, searchInventoryValues, uniqueInventoryValues } from './inventory-options.js';
 import { annualCompletionFromDue, annualDueFromCompletion, calculateArchivePoint, calculateForecastTargets, deriveArchiveStatus, mondayCheckpoints, recoveryOrientationDue } from './forecast-archive.js';
 
-const state = { config: null, raw: null, dashboard: null, controller: null, analyticsRefreshedAt: null, analyticsRefreshPromise: null };
+const state = { config: null, raw: null, dashboard: null, controller: null, analyticsRefreshedAt: null, analyticsRefreshPromise: null, retryTimer: null, retryCount: 0 };
 let columnFilterOutsideHandler = null;
 let inventoryPickerSequence = 0;
 const refs = Object.fromEntries(['status-line','summary-strip','metric-grid','forecast-cadence','forecast-period','forecast-summary','forecast-refresh-button','forecast-live-status','archive-chart','archive-refresh-button','archive-live-status','modal-backdrop','modal','modal-kicker','modal-title','modal-subtitle','modal-toolbar','modal-content','modal-footer','toast'].map((id) => [id, document.getElementById(id)]));
@@ -109,6 +109,8 @@ async function initialize() {
 }
 
 async function refreshData() {
+  clearTimeout(state.retryTimer);
+  state.retryTimer = null;
   state.controller?.abort();
   state.controller = new AbortController();
   setLoading(true, 'Loading five compliance datasets and rollups…');
@@ -116,6 +118,7 @@ async function refreshData() {
     state.raw = await fetchAllComplianceData(state.config.bemsId, { signal: state.controller.signal });
     state.dashboard = evaluateDashboard(state.raw, state.config);
     state.analyticsRefreshedAt = new Date();
+    state.retryCount = 0;
     renderDashboard();
     setAnalyticsStatus('ready');
     setLoading(false, `${formatNumber(state.dashboard.supportedApps.length)} supported applications after configuration filters.`);
@@ -124,7 +127,15 @@ async function refreshData() {
     setLoading(false, `Unable to load compliance data: ${error.message}`);
     setAnalyticsStatus('error', error.message);
     refs['metric-grid'].replaceChildren(emptyState('Data could not be loaded. Confirm corporate-network access and sign-in, then refresh.'));
+    scheduleDashboardRetry(error);
   }
+}
+
+function scheduleDashboardRetry(error) {
+  state.retryCount += 1;
+  const delay = Math.min(5 * 60_000, 5_000 * 2 ** Math.min(state.retryCount - 1, 6));
+  refs['status-line'].textContent = `Unable to load compliance data. Retrying in ${Math.ceil(delay / 1000)} seconds. ${error.message}`;
+  state.retryTimer = setTimeout(() => refreshData(), delay);
 }
 
 async function refreshAnalyticsData() {
@@ -136,6 +147,9 @@ async function refreshAnalyticsData() {
       state.raw = raw;
       state.dashboard = evaluateDashboard(raw, state.config);
       state.analyticsRefreshedAt = new Date();
+      state.retryCount = 0;
+      clearTimeout(state.retryTimer);
+      state.retryTimer = null;
       renderDashboard();
       setAnalyticsStatus('ready');
       refs['status-line'].textContent = `${formatNumber(state.dashboard.supportedApps.length)} supported applications. Forecast and archive refreshed from live website data.`;

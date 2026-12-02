@@ -1,0 +1,5 @@
+#aca-gsep-workbook-launch { width:38px;height:34px;display:inline-grid;place-items:center;margin-left:6px;border:1px solid #c3ccd2;border-radius:4px;color:#31566a;background:#fff;cursor:pointer;vertical-align:middle }
+#aca-gsep-workbook-launch:hover,#aca-gsep-workbook-launch:focus-visible { color:#0b6680;background:#e8f4f7;outline:2px solid #0b6680;outline-offset:1px }
+#aca-gsep-workbook-launch svg { width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round }
+#aca-gsep-workbook-overlay { position:fixed;inset:0;z-index:2147483000;background:#fff }
+#aca-gsep-workbook-overlay iframe { width:100%;height:100%;border:0;background:#f1f5f7 }

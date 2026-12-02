@@ -10,6 +10,7 @@ const variants = {
   chromium: {
     ...base,
     minimum_chrome_version: '116',
+    background: { service_worker: 'background.js', type: 'module' },
   },
   firefox: {
     ...base,
@@ -22,6 +23,7 @@ const variants = {
         },
       },
     },
+    background: { scripts: ['background.js'] },
   },
 };
 
@@ -34,6 +36,7 @@ for (const [name, manifest] of Object.entries(variants)) {
     if (entry.name === 'manifest.base.json') continue;
     await fs.cp(path.join(source, entry.name), path.join(target, entry.name), { recursive: true });
   }
+  await fs.copyFile(path.join(root, 'src/background.js'), path.join(target, 'background.js'));
   await fs.writeFile(path.join(target, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 

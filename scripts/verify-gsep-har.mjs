@@ -35,29 +35,38 @@ for (const entry of entries) {
   }
 }
 const content = new Map([
-  ['/capture', ['application/json', JSON.stringify({ log: { entries } })]],
+  ['/replay-coverage', ['application/json', JSON.stringify(Object.fromEntries(['true', 'false'].map((scope) => {
+    const page = replayPages.get(`/replay/${scope}/1`) ?? '';
+    const table = page.match(/<table\b[^>]*\bid="task_table"[^>]*>/i)?.[0] ?? '';
+    return [scope, {
+      loaded: [...replayPages.keys()].filter((key) => key.startsWith(`/replay/${scope}/`)).length * 50,
+      total: Number(table.match(/\btotal_rows="(\d+)"/)?.[1] ?? 0),
+    }];
+  }))) ]],
   ['/workbook-data.js', ['text/javascript', await fs.readFile('src/js/workbook-data.js')]],
   ['/workbook-store.js', ['text/javascript', await fs.readFile('src/js/workbook-store.js')]],
   ['/', ['text/html', `<!doctype html><output>WAITING</output><script type="module">
-    import { readTaskCapture, pivotTasks } from '/workbook-data.js';
     import { workbookStorage } from '/workbook-store.js';
     const output = document.querySelector('output');
     async function waitFor(predicate, message) {
       for (let attempt = 0; attempt < 120; attempt++) {
-        if (predicate()) return;
+        if (await predicate()) return;
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
       throw new Error(message);
     }
-    async function exerciseWorkbook(capture, activeCount) {
+    async function exerciseWorkbook(activeCount, inactiveCount) {
       const frame = document.createElement('iframe');
       frame.src = '/workbook.html';
       document.body.append(frame);
       function element(id) { return frame.contentDocument?.getElementById(id); }
       async function ready() {
-        await waitFor(() => element('workbook-status')?.textContent.includes('local rows'), 'Workbook did not open.');
+        await waitFor(() => element('workbook-status')?.textContent.includes('source tasks loaded'), 'Workbook did not load saved task data. Status: ' + element('workbook-status')?.textContent);
       }
       await ready();
+      const coverage = await (await fetch('/replay-coverage')).json();
+      await waitFor(async () => (await workbookStorage('true'))?.rows.length === 50
+        && (await workbookStorage('false'))?.rows.length === 50, 'Workbook did not fetch active and inactive pages on open.');
       element('fetch').click();
       await waitFor(() => !element('fetch').disabled, 'First-page fetch did not finish.');
       if (!(await workbookStorage('true'))?.rows.length) throw new Error('First-page fetch did not persist source rows.');
@@ -67,12 +76,10 @@ const content = new Map([
       if (paged.rows.length !== activeCount || paged.next !== activeCount + 1) {
         throw new Error('Pagination did not preserve all captured pages and the resume position.');
       }
+      if (activeCount !== coverage.true.loaded || inactiveCount !== coverage.false.total || inactiveCount !== (await workbookStorage('false')).total) {
+        throw new Error('Fetched active and inactive task coverage did not reconcile with the capture. ' + JSON.stringify({activeCount, expectedActive: coverage.true.loaded, inactiveCount, expectedInactive: coverage.false.total, storedInactive: (await workbookStorage('false')).total}));
+      }
       const win = frame.contentWindow;
-      const files = new win.DataTransfer();
-      files.items.add(new win.File([JSON.stringify(capture)], 'capture.har', { type: 'application/json' }));
-      element('import-har').files = files.files;
-      element('import-har').dispatchEvent(new win.Event('change'));
-      await waitFor(() => element('workbook-status').textContent.includes(activeCount + ' of'), 'HAR import did not populate the worksheet.');
       element('add-column').click();
       element('column-name').value = 'QA status';
       element('column-options').value = 'Ready' + String.fromCharCode(10) + 'Review';
@@ -131,7 +138,6 @@ const content = new Map([
       const chart = [...element('chart-grid').querySelectorAll('article')]
         .find((article) => article.querySelector('h2')?.textContent === 'Sum of QA effort by QA status');
       if (chart?.querySelector('meter')?.value !== 5) throw new Error('Custom chart did not aggregate the formula value.');
-      await waitFor(() => element('workbook-status').textContent.includes('local rows'), 'Workbook status was unavailable.');
       for (let attempt = 0; attempt < 120; attempt++) {
         const settings = await workbookStorage('view:true');
         const saved = await workbookStorage('true');
@@ -148,21 +154,9 @@ const content = new Map([
       }
     }
     try {
-      const capture = await (await fetch('/capture')).json();
-      const counts = [];
-      for (const scope of ['true', 'false']) {
-        const data = readTaskCapture(capture, scope);
-        if (!data.columns.some(({ key }) => key === 'number') || data.rows.length < 100 ||
-            data.next !== data.rows.length + 1 || data.total <= data.rows.length) throw new Error('Unexpected capture coverage.');
-        const key = 'replay:' + scope;
-        await workbookStorage(key, data);
-        const stored = await workbookStorage(key);
-        const pivot = pivotTasks(stored.rows.map(({ values }) => values), 'assignment_group', 'state', '', 'Count', { totals: true });
-        if (pivot.grandTotal !== data.rows.length) throw new Error('Stored rows and pivot do not reconcile.');
-        counts.push(data.rows.length + '/' + data.total);
-      }
-      await exerciseWorkbook(capture, Number(counts[0].split('/')[0]));
-      output.textContent = 'GSEP_REPLAY_PASS ' + counts.join(' ');
+      const coverage = await (await fetch('/replay-coverage')).json();
+      await exerciseWorkbook(coverage.true.loaded, coverage.false.total);
+      output.textContent = 'GSEP_REPLAY_PASS ' + coverage.true.loaded + '/' + coverage.true.total + ' ' + coverage.false.loaded + '/' + coverage.false.total;
     } catch (error) {
       output.textContent = 'GSEP_REPLAY_FAIL ' + error.message;
     }
@@ -192,8 +186,9 @@ content.set('/replay-fetch.js', ['text/javascript', `
     }
     const ignoredOffset = !post && Number(first) > 1;
     const result = await originalFetch('/replay/' + scope + '/' + (ignoredOffset ? '1' : first), { signal: options.signal });
+    if (!result.ok) throw new Error('Capture replay page missing for ' + scope + '/' + first + (post ? ' POST' : ' GET'));
     return {
-      ok: result.ok, url: url.href,
+      ok: result.ok, status: result.status, url: url.href,
       text: async () => (ignoredOffset ? '<script>var g_ck = "local-replay-token-000";</script>' : '') + await result.text(),
     };
   };

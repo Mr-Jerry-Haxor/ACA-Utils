@@ -110,6 +110,13 @@
     }
   });
 
+
+  api.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message?.source !== 'aca-central-hub' || message.type !== 'read-esats-token') return undefined;
+    sendResponse({ token: String(localStorage.getItem('esatsToken') ?? '').trim().replace(/^Bearer\s+/i, '') });
+    return false;
+  });
+
   addButton();
   new MutationObserver(() => {
     addButton();

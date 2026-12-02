@@ -10,7 +10,7 @@
 <body>
   <header class="dashboard-header">
     <div><p class="eyebrow">ACA-utils</p><h1>GSEP Workbook</h1><p id="workbook-status" role="status">Opening workbook…</p></div>
-    <a class="button button-secondary" href="dashboard.html">Back to dashboard</a>
+    <button id="close-workbook" class="button button-secondary" type="button">Close workbook</button>
   </header>
   <main>
     <div class="workbook-tools">
@@ -19,7 +19,6 @@
       <button id="more" class="button" type="button">Fetch next page</button>
       <button id="fetch-remaining" class="button" type="button">Fetch remaining pages</button>
       <button id="stop-fetch" class="button" type="button" hidden>Stop fetching</button>
-      <label>Load a task capture <input id="import-har" type="file" accept=".har"></label>
     </div>
     <nav class="workbook-tools" aria-label="Workbook views">
       <button class="button" type="button" data-view="sheet">Worksheet</button>

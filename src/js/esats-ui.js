@@ -309,17 +309,27 @@ function requestEsatsToken() {
       reject(new Error('Waiting for ESATS sign-in/token.'));
     }, 5000);
     function receive(event) {
-      if (event.source !== parent || event.origin !== 'https://esats.web.boeing.com') return;
       const message = event.data;
-      if (message?.source !== 'aca-esats-host' || message.version !== 1 || message.type !== 'auth-token' || message.requestId !== requestId) return;
+      const fromCentralHub = event.source === parent && event.origin === location.origin && message?.source === 'aca-central-hub' && message.type === 'esats-token';
+      const fromEsatsHost = event.source === parent && event.origin === 'https://esats.web.boeing.com' && message?.source === 'aca-esats-host' && message.type === 'auth-token';
+      if ((!fromCentralHub && !fromEsatsHost) || message.version && message.version !== 1) return;
+      if (message.requestId !== requestId) return;
       clearTimeout(timeout);
       removeEventListener('message', receive);
       const token = String(message.token ?? '').trim().replace(/^Bearer\s+/i, '');
-      if (!token) reject(new Error('Waiting for ESATS sign-in/token.'));
+      if (!token) reject(new Error(message.error || 'Waiting for ESATS sign-in/token.'));
       else resolve(token);
     }
     addEventListener('message', receive);
-    parent.postMessage({ source: 'aca-esats-dashboard', version: 1, type: 'request-auth-token', requestId }, 'https://esats.web.boeing.com');
+    if (parent === window) {
+      (globalThis.browser ?? globalThis.chrome).runtime.sendMessage({ source: 'aca-central-hub', type: 'get-esats-token', requestId }).then((response) => {
+        receive({ source: parent, origin: location.origin, data: { source: 'aca-central-hub', type: 'esats-token', requestId, ...response } });
+      }).catch((error) => receive({ source: parent, origin: location.origin, data: { source: 'aca-central-hub', type: 'esats-token', requestId, token: '', error: error.message } }));
+    } else if (/^(chrome|moz)-extension:\/\//.test(document.referrer ? new URL(document.referrer).origin : '')) {
+      parent.postMessage({ source: 'aca-esats-dashboard', version: 1, type: 'request-auth-token', requestId }, new URL(document.referrer).origin);
+    } else {
+      parent.postMessage({ source: 'aca-esats-dashboard', version: 1, type: 'request-auth-token', requestId }, '*');
+    }
   });
 }
 

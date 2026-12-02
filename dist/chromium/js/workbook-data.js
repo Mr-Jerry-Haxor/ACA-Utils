@@ -46,9 +46,8 @@ export async function fetchTaskPage(active, firstRow, signal) {
 }
 
 async function taskResponseText(response) {
-  if (!response.ok || new URL(response.url).origin !== taskOrigin) {
-    throw new Error('Open ServiceNow and sign in before fetching tasks.');
-  }
+  if (!response.ok) throw new Error(`ServiceNow task request failed with HTTP ${response.status}.`);
+  if (new URL(response.url).origin !== taskOrigin) throw new Error('ServiceNow redirected the task request. Sign in to ServiceNow and retry.');
   return response.text();
 }
 
