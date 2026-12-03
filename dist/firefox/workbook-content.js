@@ -4,20 +4,61 @@
   const buttonId = 'aca-gsep-workbook-launch';
   const overlayId = 'aca-gsep-workbook-overlay';
 
+  let launcher;
+  let navbar;
+  const observed = new WeakSet();
+  const observer = new MutationObserver(schedule);
+  let scheduled = false;
+  function schedule() {
+    if (scheduled) return;
+    scheduled = true;
+    requestAnimationFrame(() => { scheduled = false; addButton(); });
+  }
+  function roots(root = document) {
+    const found = [root];
+    if (!observed.has(root)) {
+      observed.add(root);
+      observer.observe(root, { childList: true, subtree: true });
+    }
+    for (const element of root.querySelectorAll('*')) {
+      if (element.shadowRoot) found.push(...roots(element.shadowRoot));
+    }
+    return found;
+  }
   function addButton() {
-    if (document.getElementById(buttonId)) return true;
-    const toolbar = document.querySelector('#list_nav_task .navbar-header');
-    if (!toolbar) return false;
-    const button = document.createElement('button');
-    button.id = buttonId;
-    button.type = 'button';
-    button.className = 'btn btn-default';
-    button.title = 'Open GSEP Workbook';
-    button.setAttribute('aria-label', 'Open GSEP Workbook and charts');
-    button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 16v-4m5 4V8m5 8v-6M6 19h12"/></svg>';
-    button.addEventListener('click', openWorkbook);
-    toolbar.append(button);
-    return true;
+    if (launcher?.isConnected) return;
+    const surfaces = roots();
+    let search;
+    for (const root of surfaces) {
+      search = root.querySelector('header [role="search"], nav [role="search"], [role="banner"] [role="search"], .sn-polaris-search, #list_nav_task [role="search"]');
+      if (!search) search = root.querySelector('header input[type="search"], nav input[type="search"], [role="banner"] input[type="search"]');
+      if (search) break;
+    }
+    if (!search) return;
+    navbar = search.closest('header, nav, [role="banner"], #list_nav_task') || search;
+    launcher = document.createElement('button');
+    launcher.id = buttonId;
+    launcher.type = 'button';
+    launcher.title = 'Open ACA workbook';
+    launcher.setAttribute('aria-label', 'Open ACA workbook');
+    // Inline styling also works inside ServiceNow's shadow-root navigation.
+    launcher.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;gap:6px;margin-left:8px;padding:7px 10px;border:1px solid #829eae;border-radius:4px;background:#fff;color:#174e6c;cursor:pointer;font:600 13px sans-serif;white-space:nowrap';
+    launcher.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 3v18M15 9v12M3 15h18"/></svg><span>ACA workbook</span>';
+    launcher.addEventListener('click', openWorkbook);
+    search.after(launcher);
+  }
+  function positionWorkbook() {
+    const overlay = document.getElementById(overlayId);
+    if (!overlay || overlay.hidden) return;
+    let bottom = navbar?.getBoundingClientRect().bottom || 0;
+    // Shadow-root headers can have an inner search element shorter than the shell.
+    let host = navbar?.getRootNode()?.host;
+    while (host) {
+      const rect = host.getBoundingClientRect();
+      if (rect.height < innerHeight / 2) bottom = Math.max(bottom, rect.bottom);
+      host = host.getRootNode()?.host;
+    }
+    overlay.style.top = `${Math.max(0, bottom)}px`;
   }
 
   function openWorkbook() {
@@ -32,6 +73,7 @@
       document.body.append(overlay);
     }
     overlay.hidden = false;
+    positionWorkbook();
   }
 
   addEventListener('message', (event) => {
@@ -42,5 +84,7 @@
   });
 
   addButton();
-  new MutationObserver(addButton).observe(document.documentElement, { childList: true, subtree: true });
+  addEventListener('resize', positionWorkbook);
+  // Custom elements may attach their shadow root after the initial DOM mutation.
+  setInterval(() => { addButton(); positionWorkbook(); }, 1500);
 })();

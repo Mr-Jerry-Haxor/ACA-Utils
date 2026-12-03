@@ -34,6 +34,12 @@ for (const entry of entries) {
     if (first && isGsepTaskQuery(query, scope)) replayPages.set(`/replay/${scope}/${first}`, html);
   }
 }
+// Bound the fixture to captured rows; live pagination still uses ServiceNow's full total.
+for (const [key, html] of replayPages) {
+  const scope = key.split('/')[2];
+  const count = [...replayPages.keys()].filter((key) => key.startsWith(`/replay/${scope}/`)).length * 50;
+  replayPages.set(key, html.replace(/total_rows="\d+"/g, `total_rows="${count}"`));
+}
 const content = new Map([
   ['/replay-coverage', ['application/json', JSON.stringify(Object.fromEntries(['true', 'false'].map((scope) => {
     const page = replayPages.get(`/replay/${scope}/1`) ?? '';
@@ -65,20 +71,11 @@ const content = new Map([
       }
       await ready();
       const coverage = await (await fetch('/replay-coverage')).json();
-      await waitFor(async () => (await workbookStorage('true'))?.rows.length === 50
-        && (await workbookStorage('false'))?.rows.length === 50, 'Workbook did not fetch active and inactive pages on open.');
-      element('fetch').click();
-      await waitFor(() => !element('fetch').disabled, 'First-page fetch did not finish.');
-      if (!(await workbookStorage('true'))?.rows.length) throw new Error('First-page fetch did not persist source rows.');
-      element('fetch-remaining').click();
-      await waitFor(() => !element('fetch').disabled, 'Remaining-page fetch did not finish.');
-      const paged = await workbookStorage('true');
-      if (paged.rows.length !== activeCount || paged.next !== activeCount + 1) {
-        throw new Error('Pagination did not preserve all captured pages and the resume position.');
-      }
-      if (activeCount !== coverage.true.loaded || inactiveCount !== coverage.false.total || inactiveCount !== (await workbookStorage('false')).total) {
-        throw new Error('Fetched active and inactive task coverage did not reconcile with the capture. ' + JSON.stringify({activeCount, expectedActive: coverage.true.loaded, inactiveCount, expectedInactive: coverage.false.total, storedInactive: (await workbookStorage('false')).total}));
-      }
+      await waitFor(async () => (await workbookStorage('true'))?.rows.length === activeCount
+        && (await workbookStorage('false'))?.rows.length === inactiveCount
+        && element('stop-fetch').hidden, 'Automatic background pagination did not complete. Status: ' + element('workbook-status')?.textContent);
+      if (element('grid').querySelectorAll('tbody tr').length === 0) throw new Error('Fetched tickets did not render.');
+      if (!(await workbookStorage('false')).closedSince) throw new Error('Inactive fetch did not persist its six-month filter.');
       const win = frame.contentWindow;
       element('add-column').click();
       element('column-name').value = 'QA status';
@@ -154,6 +151,19 @@ const content = new Map([
       }
     }
     try {
+      const launcherFrame = document.createElement('iframe');
+      launcherFrame.src = '/launcher-test';
+      document.body.append(launcherFrame);
+      await waitFor(() => launcherFrame.contentDocument?.getElementById('shell')?.shadowRoot?.querySelector('button'), 'Shadow navigation launcher missing.');
+      const doc = launcherFrame.contentDocument;
+      const root = doc.getElementById('shell').shadowRoot;
+      const button = root.querySelector('button');
+      if (button.previousElementSibling?.getAttribute('role') !== 'search') throw new Error('Launcher is not immediately right of search.');
+      if (launcherFrame.contentWindow.getComputedStyle(doc.querySelector('.hub-loading')).display !== 'none') throw new Error('Hub loading panel hides completed dashboards.');
+      button.click();
+      const overlay = doc.getElementById('aca-gsep-workbook-overlay');
+      if (!overlay || overlay.getBoundingClientRect().top < root.querySelector('header').getBoundingClientRect().bottom) throw new Error('Workbook covers native navbar.');
+      launcherFrame.remove();
       const coverage = await (await fetch('/replay-coverage')).json();
       await exerciseWorkbook(coverage.true.loaded, coverage.false.total);
       output.textContent = 'GSEP_REPLAY_PASS ' + coverage.true.loaded + '/' + coverage.true.total + ' ' + coverage.false.loaded + '/' + coverage.false.total;
@@ -163,6 +173,17 @@ const content = new Map([
     await fetch('/result', { method: 'POST', body: output.textContent });
   </script>`]],
 ]);
+content.set('/launcher.js', ['text/javascript', await fs.readFile('src/workbook-content.js')]);
+content.set('/workbook-host.css', ['text/css', await fs.readFile('src/workbook-host.css')]);
+const hub = await fs.readFile('src/hub.html', 'utf8');
+content.set('/launcher-test', ['text/html', `<!doctype html><head><link rel="stylesheet" href="/workbook-host.css"><style>${hub.match(/<style>([\s\S]*?)<\/style>/)[1]}</style></head><body>
+<div class="hub-loading" hidden>Loading</div><div id="shell"></div>
+<script>
+window.chrome = {runtime:{getURL: () => '/blank'}};
+const root = document.getElementById('shell').attachShadow({mode:'open'});
+root.innerHTML = '<header style="height:60px;display:flex"><div role="search">Search</div></header>';
+</script><script src="/launcher.js"></script></body>`]);
+content.set('/blank', ['text/html', '<!doctype html><title>Workbook frame</title>']);
 for (const file of ['workbook.html', 'workbook.css', 'styles.css']) {
   let body = await fs.readFile('src/' + file, 'utf8');
   if (file === 'workbook.html') body = body.replace('<head>', '<head><script src="/replay-fetch.js"></script>');
@@ -189,7 +210,15 @@ content.set('/replay-fetch.js', ['text/javascript', `
     if (!result.ok) throw new Error('Capture replay page missing for ' + scope + '/' + first + (post ? ' POST' : ' GET'));
     return {
       ok: result.ok, status: result.status, url: url.href,
-      text: async () => (ignoredOffset ? '<script>var g_ck = "local-replay-token-000";</script>' : '') + await result.text(),
+      text: async () => {
+        let html = await result.text();
+        if (scope === 'false') {
+          const query = params.get('sysparm_query');
+          if (!query.includes('^closed_at>=')) throw new Error('Missing six-month closed-date filter.');
+          html = html.replace(/(query=")active=false[^"]*(")/, '$1' + query + '$2');
+        }
+        return (ignoredOffset ? '<script>var g_ck = "local-replay-token-000";</script>' : '') + html;
+      },
     };
   };
 `]);

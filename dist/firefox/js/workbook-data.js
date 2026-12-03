@@ -1,18 +1,29 @@
 const taskOrigin = 'https://boeing.service-now.com';
 const groups = ['ed3d24101b84f0d01c13da03b24bcb97', 'ae81d8021bb5b9101c13da03b24bcb90'];
 
-export function isGsepTaskQuery(query, active) {
-  if (typeof query !== 'string') return false;
-  const terms = query.split('^').filter(Boolean);
-  return terms.length === 3
-    && terms[0] === `active=${active}`
-    && groups.every((group) => terms[1] === `assignment_group=${group}` || terms[2] === `ORassignment_group=${group}`);
+export function closedSinceDate(now = new Date()) {
+  const date = new Date(now);
+  const day = date.getUTCDate();
+  date.setUTCDate(1);
+  date.setUTCMonth(date.getUTCMonth() - 6);
+  const last = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
+  date.setUTCDate(Math.min(day, last));
+  return date.toISOString().slice(0, 10);
 }
 
-export async function fetchTaskPage(active, firstRow, signal) {
+export function taskQuery(active, closedSince = null) {
+  return `active=${active}^assignment_group=${groups[0]}^ORassignment_group=${groups[1]}`
+    + (!active && closedSince ? `^closed_at>=${closedSince} 00:00:00` : '');
+}
+
+export function isGsepTaskQuery(query, active, closedSince = null) {
+  return query === taskQuery(String(active) === 'true', closedSince);
+}
+
+export async function fetchTaskPage(active, firstRow, signal, closedSince = null) {
   const url = new URL('/task_list.do', taskOrigin);
   const params = new URLSearchParams({
-    sysparm_query: `active=${active ? 'true' : 'false'}^assignment_group=${groups[0]}^ORassignment_group=${groups[1]}`,
+    sysparm_query: taskQuery(active, closedSince),
     sysparm_first_row: String(firstRow),
     sysparm_view: 'catalog',
   });
@@ -21,7 +32,7 @@ export async function fetchTaskPage(active, firstRow, signal) {
   const response = await fetch(url, options);
   const html = await taskResponseText(response);
   let page = parseTaskPage(html);
-  if (!isGsepTaskQuery(page.query, active)) {
+  if (!isGsepTaskQuery(page.query, active, closedSince)) {
     throw new Error('ServiceNow returned a different task filter. The response was not imported.');
   }
   if (page.total > 0 && page.first !== firstRow && firstRow > 1) {
@@ -38,7 +49,7 @@ export async function fetchTaskPage(active, firstRow, signal) {
       ...options, method: 'POST', redirect: 'error', body,
     });
     page = parseTaskPage(await taskResponseText(refreshed), firstRow);
-    if (!isGsepTaskQuery(page.query, active)) throw new Error('ServiceNow returned a different task filter after refreshing the list.');
+    if (!isGsepTaskQuery(page.query, active, closedSince)) throw new Error('ServiceNow returned a different task filter after refreshing the list.');
   } else if (page.total > 0 && page.first !== firstRow) {
     throw new Error('ServiceNow did not return the requested first page.');
   }
@@ -89,7 +100,7 @@ export function readTaskCapture(har, active) {
     if (!text) continue;
     const html = encoding === 'base64' ? new TextDecoder().decode(Uint8Array.from(atob(text), (c) => c.charCodeAt(0))) : text;
     const page = parseTaskPage(html);
-    if (!isGsepTaskQuery(page.query, active)) continue;
+    if (!isGsepTaskQuery(page.query, active, closedSince)) continue;
     pages.set(page.first, page);
   }
   const initial = pages.get(1);

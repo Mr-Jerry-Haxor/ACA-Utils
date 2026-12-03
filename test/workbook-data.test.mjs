@@ -1,3 +1,4 @@
+import { taskQuery, closedSinceDate } from '../src/js/workbook-data.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isGsepTaskQuery, pivotTasks } from '../src/js/workbook-data.js';
@@ -83,4 +84,15 @@ test('workbook pivot groups along both axes and preserves zero and blank values'
     values: [{ label: 'A', cells: [8, 2] }, { label: 'B', cells: ['', 6] }],
   });
   assert.deepEqual(pivotTasks(rows, '', '', '', 'Count').values, [{ label: 'All tasks', cells: [5] }]);
+});
+
+
+test('inactive queries constrain closed date without broadening group or activity conditions', () => {
+  const since = closedSinceDate(new Date('2026-08-31T12:00:00Z'));
+  assert.equal(since, '2026-02-28');
+  const query = taskQuery(false, since);
+  assert.equal(isGsepTaskQuery(query, false, since), true);
+  assert.equal(isGsepTaskQuery(query, false), false);
+  assert.equal(isGsepTaskQuery(query + '^NQactive=true', false, since), false);
+  assert.equal(taskQuery(true, since).includes('closed_at'), false);
 });

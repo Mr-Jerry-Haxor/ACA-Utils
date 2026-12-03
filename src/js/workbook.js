@@ -1,4 +1,4 @@
-import { fetchTaskPage, pivotTasks } from './workbook-data.js';
+import { fetchTaskPage, pivotTasks, closedSinceDate } from './workbook-data.js';
 import { workbookStorage } from './workbook-store.js';
 import { assignWorksheetSlots } from './workbook-addresses.js';
 import { applyCellCommand, recordCellChanges } from './workbook-history.js';
@@ -133,34 +133,51 @@ async function loadScopeData() {
   render();
 }
 
-async function refreshBothTaskLists() {
-  return run(async () => {
-    fetchController = new AbortController();
-    $('stop-fetch').hidden = false;
-    try {
-      for (const taskScope of ['true', 'false']) {
-        report(`Refreshing ${taskScope === 'true' ? 'active' : 'inactive'} ServiceNow tasks…`);
-        const [stored, data] = await Promise.all([
-          workbookStorage(taskScope),
-          fetchTaskPage(taskScope === 'true', 1, fetchController.signal),
-        ]);
-        const nextBook = stored ?? { columns: [], rows: [], custom: [], manual: [], edits: {}, next: null, total: null };
-        nextBook.columns = data.columns;
-        nextBook.rows = data.rows;
-        nextBook.total = data.total;
-        nextBook.next = data.next;
-        nextBook.refreshedAt = new Date().toISOString();
-        await workbookStorage(taskScope, nextBook);
+async function refreshBothTaskLists(taskScopes = ['true', 'false']) {
+  if (fetchController || busy) return;
+  fetchController = new AbortController();
+  const { signal } = fetchController;
+  $('stop-fetch').hidden = false;
+  $('inactive-range').disabled = true;
+  render();
+  let failure;
+  try {
+    for (const taskScope of taskScopes) {
+      const since = taskScope === 'false' ? ($('inactive-range').value === 'all' ? null : closedSinceDate()) : null;
+      let next = 1;
+      let first = true;
+      try {
+      while (next != null && !signal.aborted) {
+        report(`Loading ${taskScope === 'true' ? 'active' : 'inactive'} tickets at row ${next}…`);
+        const data = await fetchTaskPage(taskScope === 'true', next, AbortSignal.any([signal, AbortSignal.timeout(45000)]), since);
+        if (data.next != null && data.next <= next) throw new Error('ServiceNow pagination did not advance.');
+        // Use the current worksheet so edits made during loading are retained.
+        const target = taskScope === scope ? book : await workbookStorage(taskScope)
+          ?? { columns: [], rows: [], custom: [], manual: [], edits: {} };
+        const rows = new Map((first ? [] : target.rows).map((row) => [row.id, row]));
+        for (const row of data.rows) rows.set(row.id, row);
+        Object.assign(target, { rows: [...rows.values()], columns: data.columns, total: data.total,
+          next: data.next, closedSince: since, refreshedAt: new Date().toISOString() });
+        await workbookStorage(taskScope, structuredClone(target));
+        if (taskScope === scope) { book = target; render(); }
+        next = data.next;
+        first = false;
       }
-      await loadScopeData();
-    } catch (error) {
-      if (!fetchController.signal.aborted) report(`Live refresh failed. Showing saved workbook data. ${error.message}`);
-      if (!book) await loadScopeData();
-    } finally {
-      fetchController = undefined;
-      $('stop-fetch').hidden = true;
+      } catch (error) {
+        if (!signal.aborted) failure = error.message;
+      }
+      if (signal.aborted) break;
     }
-  });
+  } catch (error) {
+    if (!signal.aborted) failure = error.message;
+  } finally {
+    fetchController = undefined;
+    $('inactive-range').disabled = false;
+    $('stop-fetch').hidden = true;
+    showCoverage();
+    if (failure) report(`${$('workbook-status').textContent} · Loading stopped: ${failure}`);
+    render();
+  }
 }
 
 function showCoverage() {
@@ -171,6 +188,7 @@ function showCoverage() {
 }
 
 function fetchPage(replace, remaining = false) {
+  if (fetchController) return;
   return run(async () => {
     if (!book) throw new Error('Open a worksheet before fetching tasks.');
     fetchController = new AbortController();
@@ -195,7 +213,7 @@ function fetchPage(replace, remaining = false) {
     try {
       while (next != null && !signal.aborted) {
         report(`Fetching ServiceNow tasks at row ${next.toLocaleString()}…`);
-        const data = await fetchTaskPage(scope === 'true', next, AbortSignal.any([signal, AbortSignal.timeout(45000)]));
+        const data = await fetchTaskPage(scope === 'true', next, AbortSignal.any([signal, AbortSignal.timeout(45000)]), book.closedSince);
         if (data.next != null && data.next <= next) throw new Error('ServiceNow pagination did not advance.');
         for (const row of data.rows) merged.set(row.id, row);
         for (const column of data.columns) columns.set(column.key, column);
@@ -237,8 +255,8 @@ function preparePivotSelectors(columns) {
 function render() {
   if (!book) return;
   updateHistoryButtons();
-  $('fetch').disabled = busy;
-  $('more').disabled = $('fetch-remaining').disabled = busy || book.next === null;
+  $('fetch').disabled = busy || !!fetchController;
+  $('more').disabled = $('fetch-remaining').disabled = busy || !!fetchController || book.next === null;
   const columns = visibleColumns()
     .map((column) => ({ ...column, numberFormat: book.formats?.[column.key] }));
   const rows = evaluatedRows();
@@ -702,7 +720,7 @@ document.getElementById('close-workbook').addEventListener('click', () => {
 });
 bind('undo-edit', 'click', () => replayEdit(true));
 bind('redo-edit', 'click', () => replayEdit(false));
-bind('fetch', 'click', () => fetchPage(true));
+bind('fetch', 'click', () => refreshBothTaskLists([scope]));
 bind('more', 'click', () => fetchPage(false));
 bind('fetch-remaining', 'click', () => fetchPage(false, true));
 bind('stop-fetch', 'click', () => fetchController?.abort());
@@ -845,4 +863,6 @@ for (const button of document.querySelectorAll('[data-view]')) {
     render();
   };
 }
+bind('inactive-range', 'change', () => refreshBothTaskLists(['false']));
+await loadScope();
 refreshBothTaskLists();

@@ -15,7 +15,8 @@
   <main>
     <div class="workbook-tools">
       <label>Task list <select id="scope"><option value="true">Active</option><option value="false">Inactive</option></select></label>
-      <button id="fetch" class="button button-primary" type="button">Refresh first page</button>
+      <label>Inactive history <select id="inactive-range"><option value="6">Closed in last six months</option><option value="all">All closed tickets</option></select></label>
+      <button id="fetch" class="button button-primary" type="button">Refresh tickets</button>
       <button id="more" class="button" type="button">Fetch next page</button>
       <button id="fetch-remaining" class="button" type="button">Fetch remaining pages</button>
       <button id="stop-fetch" class="button" type="button" hidden>Stop fetching</button>
