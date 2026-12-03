@@ -53,6 +53,7 @@ const content = new Map([
   ['/workbook-store.js', ['text/javascript', await fs.readFile('src/js/workbook-store.js')]],
   ['/', ['text/html', `<!doctype html><output>WAITING</output><script type="module">
     import { workbookStorage } from '/workbook-store.js';
+    import { chartSeries, drawGraph } from '/js/workbook-charts.js';
     const output = document.querySelector('output');
     async function waitFor(predicate, message) {
       for (let attempt = 0; attempt < 120; attempt++) {
@@ -62,6 +63,7 @@ const content = new Map([
       throw new Error(message);
     }
     async function exerciseWorkbook(activeCount, inactiveCount) {
+      await workbookStorage('view:true', { view: 'pivot', pivotFields: { 'chart-type': 'grouped' } });
       const frame = document.createElement('iframe');
       frame.src = '/workbook.html';
       document.body.append(frame);
@@ -75,8 +77,19 @@ const content = new Map([
         && (await workbookStorage('false'))?.rows.length === inactiveCount
         && element('stop-fetch').hidden, 'Automatic background pagination did not complete. Status: ' + element('workbook-status')?.textContent);
       if (element('grid').querySelectorAll('tbody tr').length === 0) throw new Error('Fetched tickets did not render.');
-      if (!(await workbookStorage('false')).closedSince) throw new Error('Inactive fetch did not persist its six-month filter.');
+      if (!(await workbookStorage('false')).closedSince) throw new Error('Inactive fetch did not persist its previous-three-months-plus-current-month filter.');
+      if (element('sheet').hidden || element('chart-type').value !== 'grouped') throw new Error('Old pivot preference did not migrate to Tickets with chart settings retained.');
+      if (element('loaded-count').textContent !== String(activeCount)) throw new Error('Loaded-ticket summary is incorrect.');
+      frame.style.width = '390px';
+      if (frame.contentDocument.documentElement.scrollWidth > frame.contentWindow.innerWidth) throw new Error('Workbook overflows at a narrow viewport.');
+      frame.style.width = '1200px';
       const win = frame.contentWindow;
+      element('page-size').value = '50';
+      element('page-size').dispatchEvent(new win.Event('change'));
+      if (element('grid').querySelectorAll('tbody tr').length !== 50) throw new Error('Rows-per-page selection did not resize the table.');
+      element('next').click();
+      if (!element('page').textContent.startsWith('Page 2 of')) throw new Error('Pagination did not advance with selected page size.');
+      element('previous').click();
       element('add-column').click();
       element('column-name').value = 'QA status';
       element('column-options').value = 'Ready' + String.fromCharCode(10) + 'Review';
@@ -104,21 +117,16 @@ const content = new Map([
       element('redo-edit').click();
       if (frame.contentDocument.querySelector('td select[aria-label="QA status"]').value !== 'Ready') throw new Error('Redo did not restore the edit.');
       frame.contentDocument.querySelector('button[aria-label="Filter QA status values"]').click();
+      if (![...element('value-filter-list').querySelectorAll('label')].some((label) => label.textContent === 'Ready (1 row)')) throw new Error('Category row count missing.');
       element('unselect-values').click();
       const search = element('value-filter-search');
       search.value = 'Ready';
       search.dispatchEvent(new win.Event('input'));
       element('select-values').click();
       element('apply-values').click();
+      if (element('matching-count').textContent !== '1') throw new Error('Matching-row summary did not follow filters.');
       if (!element('page').textContent.includes('1 matching rows')) throw new Error('Value filter did not isolate the edited task.');
-      frame.contentDocument.querySelector('[data-view="pivot"]').click();
-      if (!element('pivot-grid').querySelector('tfoot')?.textContent.includes('Grand total')) throw new Error('Pivot totals were absent.');
-      element('pivot-grid').querySelector('tfoot .pivot-drill').click();
-      if (!element('pivot-detail-dialog').open || !element('pivot-detail-count').textContent.includes('of 1 contributing rows')) {
-        throw new Error('Pivot drill-down did not reconcile with the filtered count.');
-      }
-      element('pivot-detail-dialog').close();
-      frame.contentDocument.querySelector('[data-view="sheet"]').click();
+      if (frame.contentDocument.querySelector('[data-view="pivot"], #pivot, #pivot-detail-dialog')) throw new Error('Removed pivot view remains in workbook.');
       element('add-column').click();
       element('column-name').value = 'QA effort';
       element('column-form').requestSubmit();
@@ -134,7 +142,12 @@ const content = new Map([
       }
       const chart = [...element('chart-grid').querySelectorAll('article')]
         .find((article) => article.querySelector('h2')?.textContent === 'Sum of QA effort by QA status');
-      if (chart?.querySelector('meter')?.value !== 5) throw new Error('Custom chart did not aggregate the formula value.');
+      if (![...chart?.querySelectorAll('svg rect title') ?? []].some((title) => title.textContent.endsWith(': 5'))) throw new Error('Custom graph did not aggregate the formula value.');
+      if (!element('chart-grid').querySelector('svg circle')) throw new Error('Doughnut graphs were not rendered.');
+      element('chart-type').value = 'stacked';
+      element('chart-type').dispatchEvent(new win.Event('change'));
+      element('chart-stack').value = 'state';
+      element('chart-stack').dispatchEvent(new win.Event('change'));
       for (let attempt = 0; attempt < 120; attempt++) {
         const settings = await workbookStorage('view:true');
         const saved = await workbookStorage('true');
@@ -146,11 +159,17 @@ const content = new Map([
       frame.contentWindow.location.reload();
       await reloaded;
       await ready();
+      if (element('chart-type').value !== 'stacked' || element('chart-stack').value !== 'state') throw new Error('Chart type or stack settings did not survive reload.');
+      if (element('page-size').value !== '50') throw new Error('Rows-per-page preference did not survive reload.');
       if (element('charts').hidden || !element('chart-grid').textContent.includes('1 matching tasks')) {
         throw new Error('The filtered chart view did not survive a reload.');
       }
     }
     try {
+      const graphTest = document.createElement('div');
+      const allCategories = Array.from({ length: 40 }, (_, index) => ({ category: 'Category ' + index, team: index % 2 ? 'A' : 'B' }));
+      drawGraph(graphTest, chartSeries(allCategories, 'category', 'team'), 'stacked', 'All categories');
+      if (graphTest.querySelectorAll('details tbody tr').length !== 40 || graphTest.querySelectorAll('svg rect title').length !== 80) throw new Error('Graphs omitted categories beyond 25.');
       const launcherFrame = document.createElement('iframe');
       launcherFrame.src = '/launcher-test';
       document.body.append(launcherFrame);
@@ -158,7 +177,8 @@ const content = new Map([
       const doc = launcherFrame.contentDocument;
       const root = doc.getElementById('shell').shadowRoot;
       const button = root.querySelector('button');
-      if (button.previousElementSibling?.getAttribute('role') !== 'search') throw new Error('Launcher is not immediately right of search.');
+      if (doc.querySelector('#aca-gsep-workbook-launch')) throw new Error('Launcher was added outside the Polaris header.');
+      if (button.nextElementSibling?.getAttribute('role') !== 'search') throw new Error('Launcher is not immediately left of Polaris search.');
       if (launcherFrame.contentWindow.getComputedStyle(doc.querySelector('.hub-loading')).display !== 'none') throw new Error('Hub loading panel hides completed dashboards.');
       button.click();
       const overlay = doc.getElementById('aca-gsep-workbook-overlay');
@@ -177,7 +197,7 @@ content.set('/launcher.js', ['text/javascript', await fs.readFile('src/workbook-
 content.set('/workbook-host.css', ['text/css', await fs.readFile('src/workbook-host.css')]);
 const hub = await fs.readFile('src/hub.html', 'utf8');
 content.set('/launcher-test', ['text/html', `<!doctype html><head><link rel="stylesheet" href="/workbook-host.css"><style>${hub.match(/<style>([\s\S]*?)<\/style>/)[1]}</style></head><body>
-<div class="hub-loading" hidden>Loading</div><div id="shell"></div>
+<div class="hub-loading" hidden>Loading</div><nav><div role="search">Other search</div></nav><div id="list_nav_task"><div role="search">Task search</div></div><sn-polaris-header id="shell" style="display:block;height:60px"></sn-polaris-header>
 <script>
 window.chrome = {runtime:{getURL: () => '/blank'}};
 const root = document.getElementById('shell').attachShadow({mode:'open'});
@@ -214,7 +234,7 @@ content.set('/replay-fetch.js', ['text/javascript', `
         let html = await result.text();
         if (scope === 'false') {
           const query = params.get('sysparm_query');
-          if (!query.includes('^closed_at>=')) throw new Error('Missing six-month closed-date filter.');
+          if (!query.includes('^closed_at>=')) throw new Error('Missing previous-three-months-plus-current-month closed-date filter.');
           html = html.replace(/(query=")active=false[^"]*(")/, '$1' + query + '$2');
         }
         return (ignoredOffset ? '<script>var g_ck = "local-replay-token-000";</script>' : '') + html;

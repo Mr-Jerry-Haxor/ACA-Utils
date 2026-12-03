@@ -59,3 +59,14 @@ test('sort control cycles ascending, descending, then unsorted', () => {
   assert.deepEqual(descending, { columnIndex: 1, direction: 'desc' });
   assert.equal(nextSort(descending, 1), null);
 });
+
+
+test('filter counts combine normalized categories and blanks across every source row', () => {
+  const values = uniqueColumnValues([
+    { category: 'Hardware' }, { category: 'hardware ' }, { category: 'Software' },
+    { category: '' }, { category: null },
+  ], { key: 'category' });
+  assert.deepEqual(values.map(({ label, count }) => [label, count]), [
+    ['Hardware', 2], ['Software', 1], ['(Blanks)', 2],
+  ]);
+});

@@ -2,13 +2,13 @@ const taskOrigin = 'https://boeing.service-now.com';
 const groups = ['ed3d24101b84f0d01c13da03b24bcb97', 'ae81d8021bb5b9101c13da03b24bcb90'];
 
 export function closedSinceDate(now = new Date()) {
-  const date = new Date(now);
-  const day = date.getUTCDate();
-  date.setUTCDate(1);
-  date.setUTCMonth(date.getUTCMonth() - 6);
-  const last = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
-  date.setUTCDate(Math.min(day, last));
-  return date.toISOString().slice(0, 10);
+  const parts = new Intl.DateTimeFormat('en', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: 'numeric',
+  }).formatToParts(now);
+  const year = Number(parts.find(({ type }) => type === 'year').value);
+  const month = Number(parts.find(({ type }) => type === 'month').value);
+  // Include the current calendar month and the three complete months before it.
+  return new Date(Date.UTC(year, month - 1 - 3, 1)).toISOString().slice(0, 10);
 }
 
 export function taskQuery(active, closedSince = null) {

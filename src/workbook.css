@@ -3,10 +3,6 @@
 .workbook-tools input, .workbook-tools select, #column-form input, #column-form textarea { padding:.45rem; font:inherit; }
 .workbook-grid { overflow:auto; max-height:65vh; margin-bottom:.7rem; }
 .workbook-grid table { min-width:100%; }
-.workbook-grid tfoot td { font-weight:700; background:#e9f3f8; }
-.pivot-drill { color:#174e6c; text-decoration:underline; border:0; background:transparent; cursor:pointer; font:inherit; }
-#pivot-detail-dialog { width:min(68rem, 92vw); max-height:90vh; }
-#pivot-detail-grid { max-height:58vh; }
 .workbook-grid th button { color:inherit; background:transparent; border:0; cursor:pointer; font:inherit; }
 .workbook-grid th select, .workbook-grid th input { display:block; width:100%; margin-top:.3rem; }
 .workbook-grid th .workbook-value-picker { margin-top:.35rem; text-decoration:underline; }
@@ -32,8 +28,93 @@
 #column-list { display:grid; gap:.4rem; max-height:55vh; overflow:auto; margin-bottom:.8rem; }
 .workbook-column-setting { display:flex; flex-wrap:wrap; justify-content:space-between; gap:.6rem; }
 .workbook-column-setting input[type="number"] { width:5rem; }
-#chart-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr)); gap:1rem; }
-.workbook-chart { padding:1rem; background:#fff; border:1px solid #cbdbe3; border-radius:.5rem; }
-.workbook-bar { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.25rem; margin:.5rem 0; }
-.workbook-bar meter { grid-column:1/-1; width:100%; }
-.workbook-bar meter.negative { direction:rtl; }
+#chart-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr)); gap:1rem; }
+.workbook-chart { min-width:0; padding:1rem; background:#fff; border:1px solid #cbdbe3; border-radius:.3rem; }
+.workbook-chart h2 { margin:-1rem -1rem .75rem; padding:.7rem 1rem; background:#f5f5f8; font-size:1rem; font-weight:500; }
+.chart-overview { grid-column:1/-1; }
+.graph-scroll { overflow:auto; max-height:360px; }
+.graph-scroll svg { display:block; max-width:none; margin:auto; font-family:inherit; }
+.graph-legend { display:flex; flex-wrap:wrap; justify-content:center; gap:.7rem; margin:.7rem 0; max-height:10rem; overflow:auto; font-size:.8rem; }
+.graph-legend span { display:inline-flex; align-items:center; gap:.3rem; }
+.graph-legend i { display:inline-block; width:.75rem; height:.75rem; flex-shrink:0; }
+.graph-controls { display:flex; flex-wrap:wrap; justify-content:center; gap:.6rem; margin-top:1rem; }
+.graph-controls select { max-width:13rem; padding:.35rem; }
+.workbook-chart details { overflow:auto; max-height:18rem; font-size:.85rem; }
+.workbook-chart summary { cursor:pointer; color:#174e6c; }
+
+.graph-doughnut svg { width:min(100%,460px); height:auto; }
+
+.workbook-header { position:relative; background:#fff; padding:1.25rem 1.75rem; border-bottom:1px solid #dae4ec; }
+.workbook-header h1 { font-size:1.65rem; letter-spacing:-.035em; color:#173f56; }
+.workbook-subtitle { margin:.4rem 0 0; color:#647789; font-size:.9rem; }
+.workbook-shell { max-width:1920px; margin:auto; padding:1.25rem 1.75rem 2rem; }
+.source-panel, .workspace-panel { background:#fff; border:1px solid #dce5ec; border-radius:12px; box-shadow:0 2px 5px #173f5605; }
+.source-panel { padding:1rem 1.2rem; }
+.source-controls { margin-bottom:.6rem; align-items:center; }
+.source-controls label { font-size:.78rem; font-weight:600; color:#526979; }
+.workbook-shell select, .workbook-shell input { border:1px solid #cbd7e0; border-radius:6px; min-height:36px; background:#fff; color:#173f56; }
+.workbook-shell .button { min-height:36px; border-radius:6px; font-weight:500; font-size:.85rem; }
+.workbook-shell .button-primary { background:#175f83; color:#fff; border-color:#175f83; }
+.workbook-shell .button:disabled { opacity:.45; cursor:default; }
+.workbook-status { margin:0; font-size:.82rem; color:#647789; overflow-wrap:anywhere; }
+.sync-state { margin-left:auto; padding:.35rem .65rem; border-radius:20px; background:#edf6f5; color:#276b62; font-size:.78rem; }
+#load-progress { display:block; width:100%; height:5px; margin:.8rem 0 0; accent-color:#175f83; }
+.workbook-summary { display:grid; grid-template-columns:repeat(3,1fr); gap:1rem; margin:1rem 0; }
+.workbook-summary > div { display:flex; align-items:center; justify-content:space-between; gap:1rem; background:#eef3f7; border:1px solid #dce5ec; border-radius:9px; padding:.85rem 1.1rem; }
+.workbook-summary span { color:#526979; font-size:.83rem; }
+.workbook-summary strong { color:#173f56; font-size:1.5rem; font-variant-numeric:tabular-nums; }
+.workspace-panel { padding:0 1.2rem 1rem; }
+.workspace-heading { display:flex; justify-content:space-between; align-items:center; gap:1rem; padding:.8rem 0; border-bottom:1px solid #e4ebf0; }
+.workbook-tabs { display:flex; gap:.4rem; }
+.workbook-tabs .button { background:transparent; border-color:transparent; padding:.6rem 1rem; }
+.workbook-tabs [aria-pressed="true"] { background:#e8f1f7; color:#175f83; font-weight:700; }
+.filter-toolbar { padding:1rem 0; margin:0; align-items:end; gap:.75rem; }
+.workbook-search { flex:1; max-width:34rem; }
+.workbook-search > span { font-size:.78rem; color:#526979; }
+.filter-hint { color:#647789; font-size:.8rem; align-self:center; }
+.edit-toolbar { align-items:center; padding:.7rem 0; border-top:1px solid #edf1f4; }
+.history-actions { display:flex; gap:.35rem; margin-left:auto; }
+summary { cursor:pointer; color:#31566a; font-size:.85rem; padding:.45rem 0; }
+.loading-options .workbook-tools, .worksheet-options .workbook-tools { margin:.6rem 0 0; }
+.workbook-grid { border:1px solid #dce5ec; border-radius:7px; max-height:62vh; margin:0; scrollbar-color:#a8bccb #eef3f7; }
+.worksheet-table thead { position:sticky; top:0; z-index:5; }
+.worksheet-table th { background:#f0f5f8; color:#31566a; }
+.worksheet-table td { border-bottom:1px solid #edf1f4; vertical-align:top; }
+.worksheet-table tbody tr:hover td { background:#f2f8fc; }
+.worksheet-table td input, .worksheet-table td select { border-color:transparent; background:transparent; min-height:32px; }
+.worksheet-table td input:focus, .worksheet-table td select:focus { background:#fff; border-color:#175f83; }
+.workbook-pagination { padding:.8rem 0 0; align-items:center; margin:0; }
+.workbook-pagination label { display:flex; align-items:center; gap:.5rem; margin-right:auto; font-size:.82rem; color:#526979; }
+#page { color:#526979; font-size:.82rem; }
+.worksheet-help { margin-top:.75rem; border-top:1px solid #edf1f4; padding-top:.4rem; color:#647789; font-size:.82rem; }
+.worksheet-help p { margin:.5rem 0; }
+.custom-chart-options { border:1px solid #dce5ec; border-radius:8px; background:#f8fafc; padding:.5rem .9rem; margin-bottom:1rem; }
+.custom-chart-options .workbook-tools { margin:.6rem 0 .3rem; }
+.workbook-chart { border-radius:9px; }
+.workbook-chart h2 { border-radius:9px 9px 0 0; }
+#value-filter-list label { justify-content:space-between; border-radius:5px; padding:.55rem; }
+#value-filter-list label:hover { background:#eef5fa; }
+#value-filter-list label span { flex:1; }
+dialog { border:1px solid #cbd7e0; border-radius:12px; padding:1.5rem; box-shadow:0 15px 60px #173f5633; }
+dialog::backdrop { background:#173f5655; }
+@media (max-width:720px) {
+  .workbook-header { padding:1rem; align-items:start; gap:.5rem; }
+  .workbook-header h1 { font-size:1.35rem; }
+  .workbook-header .button { font-size:.8rem; }
+  .workbook-shell { padding:1rem .6rem; }
+  .workspace-panel { padding:0 .7rem .8rem; }
+  .workbook-summary { gap:.4rem; }
+  .workbook-summary > div { display:grid; gap:.3rem; padding:.7rem; }
+  .workbook-summary span { font-size:.72rem; }
+  .sync-state { margin-left:0; }
+  .filter-hint { width:100%; }
+  .workbook-pagination { gap:.5rem; }
+  .workbook-pagination label { width:100%; }
+}
+
+.workbook-shell, .source-panel, .workspace-panel, #sheet, #charts { min-width:0; }
+.workbook-search input { min-width:0; width:100%; }
+.worksheet-table { font-size:.82rem; }
+.worksheet-table th:first-child, .worksheet-table td:first-child { min-width:110px; width:110px; }
+.row-hide { border:1px solid #dce5ec; border-radius:4px; padding:.2rem .4rem; margin-left:.4rem; background:transparent; color:#647789; font-size:.75rem; cursor:pointer; }
+.row-hide:hover { color:#175f83; background:#e8f1f7; }

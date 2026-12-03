@@ -28,7 +28,6 @@
       "matches": ["https://boeing.service-now.com/*"],
       "css": ["workbook-host.css"],
       "js": ["workbook-content.js"],
-      "all_frames": true,
       "run_at": "document_idle"
     }
   ],

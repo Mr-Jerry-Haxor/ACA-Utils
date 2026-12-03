@@ -1,3 +1,4 @@
+import { chartSeries, weekLabel, drawGraph } from './workbook-charts.js';
 import { fetchTaskPage, pivotTasks, closedSinceDate } from './workbook-data.js';
 import { workbookStorage } from './workbook-store.js';
 import { assignWorksheetSlots } from './workbook-addresses.js';
@@ -7,7 +8,8 @@ import { exportExcel } from './export.js';
 import { applyTableState, nextSort, uniqueColumnValues } from './table-state.js';
 
 const $ = (id) => document.getElementById(id);
-const pageSize = 25;
+let pageSize = 25;
+const pageSizes = [10, 25, 50, 100, 250];
 const formats = [
   ['', 'General'], ['integer', 'Whole number'], ['decimal', 'Two decimal places'], ['percent', 'Percentage'],
 ];
@@ -23,9 +25,10 @@ let columnSearches = {};
 let view = 'sheet';
 let writes = Promise.resolve();
 let fetchController;
+let loadError = "";
 let preferenceWrites = Promise.resolve();
 let editingColumnKey = null;
-let pivotFields = { 'pivot-row': 'assignment_group', 'pivot-column': 'state', 'pivot-value': '', aggregation: 'Count', 'chart-column': '' };
+let chartSettings = { 'chart-column': '' };
 
 function el(tag, content) {
   const element = document.createElement(tag);
@@ -56,7 +59,7 @@ async function run(action) {
   busy = true;
   $('scope').disabled = true;
   $('sheet').inert = true;
-  $('pivot').inert = $('charts').inert = true;
+  $('charts').inert = true;
   $('fetch').disabled = $('more').disabled = $('fetch-remaining').disabled = true;
   try { await action(); } catch (error) { report(error.message); }
   finally {
@@ -64,7 +67,7 @@ async function run(action) {
     $('scope').disabled = false;
     $('scope').value = scope;
     $('sheet').inert = false;
-    $('pivot').inert = $('charts').inert = false;
+    $('charts').inert = false;
     render();
   }
 }
@@ -85,7 +88,7 @@ function rememberView() {
   const columns = visibleColumns();
   const key = `view:${scope}`;
   const settings = {
-    view, pivotFields: { ...pivotFields }, search: $('search').value,
+    view, pageSize, chartSettings: { ...chartSettings }, search: $('search').value,
     sort: sort.flatMap(({ columnIndex, direction }) => columns[columnIndex] ? [{ key: columns[columnIndex].key, direction }] : []),
     filters: columns.map(({ key }, index) => ({
       key,
@@ -99,6 +102,8 @@ function rememberView() {
 
 function restoreView(settings) {
   resetFilters();
+  pageSize = pageSizes.includes(settings?.pageSize) ? settings.pageSize : 25;
+  $('page-size').value = String(pageSize);
   const byKey = new Map((settings?.filters ?? []).map((filter) => [filter.key, filter]));
   visibleColumns().forEach(({ key }, index) => {
     const filter = byKey.get(key);
@@ -111,9 +116,9 @@ function restoreView(settings) {
     return columnIndex >= 0 && ['asc', 'desc'].includes(direction) ? [{ columnIndex, direction }] : [];
   });
   $('search').value = settings?.search ?? '';
-  pivotFields = { 'pivot-row': 'assignment_group', 'pivot-column': 'state', 'pivot-value': '', aggregation: 'Count', 'chart-column': '', ...settings?.pivotFields };
-  $('aggregation').value = pivotFields.aggregation;
-  $('chart-aggregation').value = pivotFields['chart-aggregation'] ?? 'Count';
+  chartSettings = { 'chart-column': '', ...(settings?.chartSettings ?? settings?.pivotFields) };
+  $('chart-aggregation').value = chartSettings['chart-aggregation'] ?? 'Count';
+  $('chart-type').value = chartSettings['chart-type'] ?? 'column';
   selectView(settings?.view ?? 'sheet');
 }
 
@@ -136,6 +141,7 @@ async function loadScopeData() {
 async function refreshBothTaskLists(taskScopes = ['true', 'false']) {
   if (fetchController || busy) return;
   fetchController = new AbortController();
+  loadError = '';
   const { signal } = fetchController;
   $('stop-fetch').hidden = false;
   $('inactive-range').disabled = true;
@@ -175,6 +181,7 @@ async function refreshBothTaskLists(taskScopes = ['true', 'false']) {
     $('inactive-range').disabled = false;
     $('stop-fetch').hidden = true;
     showCoverage();
+    loadError = failure ?? '';
     if (failure) report(`${$('workbook-status').textContent} · Loading stopped: ${failure}`);
     render();
   }
@@ -243,15 +250,6 @@ function option(value, label = value) {
   return node;
 }
 
-function preparePivotSelectors(columns) {
-  for (const id of ['pivot-row', 'pivot-column', 'pivot-value']) {
-    const select = $(id);
-    const current = pivotFields[id];
-    select.replaceChildren(option('', id === 'pivot-row' ? 'All tasks' : 'None'), ...columns.map(({ key, label }) => option(key, label)));
-    select.value = columns.some(({ key }) => key === current) ? current : '';
-  }
-}
-
 function render() {
   if (!book) return;
   updateHistoryButtons();
@@ -261,21 +259,30 @@ function render() {
     .map((column) => ({ ...column, numberFormat: book.formats?.[column.key] }));
   const rows = evaluatedRows();
   const filtered = applyTableState(rows, columns, { globalSearch: $('search').value, columnSearches, columnSelections: selections, sort });
+  $('loaded-count').textContent = book.rows.length.toLocaleString();
+  $('matching-count').textContent = filtered.length.toLocaleString();
+  $('local-count').textContent = book.manual.length.toLocaleString();
+  $('history-control').hidden = scope !== 'false';
+  $('sync-state').textContent = fetchController ? 'Loading tickets…' : loadError ? 'Refresh incomplete' : book.total == null ? 'Ready to connect' : book.next == null ? 'Up to date' : 'More tickets available';
+  $('load-progress').hidden = !fetchController;
+  $('load-progress').max = Math.max(1, book.total ?? 1);
+  $('load-progress').value = book.rows.length;
+  $('clear').disabled = !$('search').value && !Object.keys(selections).length && !Object.values(columnSearches).some(Boolean);
+  $('restore-rows').disabled = !(book.hiddenRows?.length);
+  $('export').disabled = !filtered.length;
   $('export').onclick = () => exportExcel(applyTableState(evaluatedRows(), columns, {
     globalSearch: $('search').value, columnSearches, columnSelections: selections, sort,
   }), columns.map((column) => ({
     ...column,
     value: (row) => formattedNumber(row[column.key], column.numberFormat) ?? row[column.key],
   })), 'gsep-workbook');
-  preparePivotSelectors(columns);
-  for (const id of ['chart-column', 'chart-value']) {
+  for (const id of ['chart-column', 'chart-value', 'chart-stack']) {
     const select = $(id);
     select.replaceChildren(option('', 'None'), ...columns.map(({ key, label }) => option(key, label)));
-    select.value = columns.some(({ key }) => key === pivotFields[id]) ? pivotFields[id] : '';
+    select.value = columns.some(({ key }) => key === chartSettings[id]) ? chartSettings[id] : '';
   }
   $('chart-value').disabled = $('chart-aggregation').value === 'Count';
   if (view === 'sheet') renderSheet(columns, filtered);
-  if (view === 'pivot') renderPivot(filtered, columns);
   if (view === 'charts') renderCharts(filtered);
 }
 
@@ -393,7 +400,10 @@ function renderSheet(columns, filtered) {
   const visibleRows = filtered.slice(page * pageSize, (page + 1) * pageSize);
   for (const [rowIndex, row] of visibleRows.entries()) {
     const tr = body.insertRow();
-    const hide = el('button', 'Hide row');
+    const hide = el('button', 'Hide');
+    hide.className = 'row-hide';
+    hide.title = 'Hide row from this worksheet';
+    hide.setAttribute('aria-label', `Hide worksheet row ${row._sheetRow}`);
     hide.onclick = () => {
       (book.hiddenRows ??= []).push(row._id);
       persist();
@@ -486,7 +496,7 @@ function renderSheet(columns, filtered) {
   if (!filtered.length) {
     const empty = body.insertRow().insertCell();
     empty.colSpan = columns.length + 1;
-    empty.textContent = 'No matching rows.';
+    empty.textContent = book.total == null ? 'Your tickets will appear here as they load. Sign in to GSEP, then select Refresh tickets if loading does not start.' : filtered.length === 0 && (book.rows.length + book.manual.length > 0) ? 'No tickets match your filters. Clear filters or try a different search.' : 'No tickets in this task list.';
   }
   grid.replaceChildren(table);
   grid.scrollLeft = left;
@@ -513,7 +523,7 @@ function openValueFilter(rows, column, index) {
     $('value-filter-count').textContent = `${selected.size.toLocaleString()} selected · ${matches.length.toLocaleString()} matching values`;
   }
   function draw() {
-    list.replaceChildren(...matches.slice(offset, offset + limit).map(({ key, label }) => {
+    list.replaceChildren(...matches.slice(offset, offset + limit).map(({ key, label, count }) => {
       const row = el('label');
       const checkbox = el('input');
       checkbox.type = 'checkbox';
@@ -523,7 +533,7 @@ function openValueFilter(rows, column, index) {
         else selected.delete(key);
         updateCount();
       };
-      row.append(checkbox, el('span', label));
+      row.append(checkbox, el('span', `${label} (${count.toLocaleString()} ${count === 1 ? 'row' : 'rows'})`));
       return row;
     }));
     $('value-filter-prev').disabled = offset === 0;
@@ -557,122 +567,86 @@ function openValueFilter(rows, column, index) {
   search.focus();
 }
 
-function renderPivot(rows, columns) {
-  const rowKey = $('pivot-row').value;
-  const columnKey = $('pivot-column').value;
-  const valueKey = $('pivot-value').value;
-  const aggregation = $('aggregation').value;
-  let data;
-  try {
-    data = pivotTasks(rows, rowKey, columnKey, valueKey, aggregation, {
-      totals: true, maxCells: 20000,
-    });
-  } catch (error) {
-    $('pivot-grid').replaceChildren(el('p', error.message));
-    $('export-pivot').disabled = true;
-    return;
-  }
-  const headers = [columns.find(({ key }) => key === $('pivot-row').value)?.label ?? 'Tasks', ...data.columns];
-  if (columnKey) headers.push('Grand total');
-  const table = el('table');
-  table.createTHead().insertRow().append(...headers.map((label) => el('th', label)));
-  const body = table.createTBody();
-  const detailCell = (value, rowLabel, columnLabel) => {
-    if (value === '' || (aggregation === 'Count' && value === 0)) return el('td', value);
-    const cell = el('td');
-    const button = el('button', value);
-    button.type = 'button';
-    button.className = 'pivot-drill';
-    button.setAttribute('aria-label', `Show contributing tasks for ${[rowLabel, columnLabel].filter((label) => label != null).join(' / ') || 'grand total'}`);
-    button.onclick = () => {
-      const matches = rows.filter((row) => {
-        if (rowLabel != null && rowKey && (String(row[rowKey] ?? '') || '(Blank)') !== rowLabel) return false;
-        if (columnLabel != null && columnKey && (String(row[columnKey] ?? '') || '(Blank)') !== columnLabel) return false;
-        const value = String(row[valueKey] ?? '').trim();
-        return aggregation === 'Count' || (value !== '' && Number.isFinite(Number(value)));
-      });
-      openPivotDetail(matches, columns, [rowLabel, columnLabel].filter((label) => label != null).join(' / ') || 'Grand total');
-    };
-    cell.append(button);
-    return cell;
-  };
-  const records = data.values.map(({ label, cells, total }) => [label, ...cells, ...(columnKey ? [total] : [])]);
-  for (const [label, ...cells] of records) {
-    body.insertRow().append(el('th', label), ...cells.map((value, index) => detailCell(value, label, data.columns[index])));
-  }
-  if (records.length) {
-    const totals = [...data.columnTotals, ...(columnKey ? [data.grandTotal] : [])];
-    table.createTFoot().insertRow().append(el('th', 'Grand total'), ...totals.map((value, index) => detailCell(value, null, data.columns[index])));
-    records.push(['Grand total', ...totals]);
-  }
-  $('pivot-grid').replaceChildren(table);
-  $('export-pivot').disabled = !records.length;
-  $('export-pivot').onclick = () => exportExcel(
-    records,
-    headers.map((label, key) => ({ label, key })),
-    'gsep-pivot',
-  );
-}
-
-function openPivotDetail(rows, columns, label) {
-  let detailPage = 0;
-  $('pivot-detail-title').textContent = `Pivot detail · ${label}`;
-  function draw() {
-    const table = el('table');
-    table.createTHead().insertRow().append(...columns.map((column) => el('th', column.label)));
-    const body = table.createTBody();
-    const start = detailPage * pageSize;
-    const end = Math.min(start + pageSize, rows.length);
-    for (const row of rows.slice(start, end)) {
-      body.insertRow().append(...columns.map(({ key }) => el('td', row[key] ?? '')));
-    }
-    $('pivot-detail-grid').replaceChildren(table);
-    $('pivot-detail-count').textContent = `${start + 1}–${end} of ${rows.length} contributing rows`;
-    $('pivot-detail-prev').disabled = detailPage === 0;
-    $('pivot-detail-next').disabled = end === rows.length;
-  }
-  $('pivot-detail-prev').onclick = () => { detailPage--; draw(); };
-  $('pivot-detail-next').onclick = () => { detailPage++; draw(); };
-  $('pivot-detail-export').onclick = () => exportExcel(rows, columns, 'gsep-pivot-detail');
-  draw();
-  $('pivot-detail-dialog').showModal();
-}
-
 function renderCharts(rows) {
-  const overview = el('article');
-  overview.className = 'workbook-chart';
-  const overdue = rows.filter((row) => row.due_date && Date.parse(row.due_date) < Date.now());
-  overview.append(el('h2', 'Worksheet metrics'), el('p', `${rows.length} matching tasks`), el('p', `${overdue.length} with a past due date`));
-  const dated = rows.map((row) => ({
-    ...row,
-    openedMonth: monthLabel(row.opened_at),
-    updatedMonth: monthLabel(row.sys_updated_on),
-    dueMonth: monthLabel(row.due_date),
+  const columns = visibleColumns();
+  const allColumns = [...book.columns, ...book.custom];
+  const findField = (keys, label) => allColumns.find((column) => keys.includes(column.key) || label.test(column.label))?.key;
+  const service = findField(['services_requested', 'u_services_requested', 'u_service_requested'], /^services? requested$/i);
+  const closed = findField(['closed_at'], /^closed(?: at)?$/i);
+  const substate = findField(['u_substate', 'substate', 'sub_state'], /^sub[ -]?state$/i);
+  const now = new Date();
+  const stamp = (value) => value ? Date.parse(value) : NaN;
+  const state = (row) => String(row.state ?? '').trim().toLowerCase();
+  const isClosed = (row) => /closed|complete|cancel/.test(state(row)) || ['3', '4', '7'].includes(state(row));
+  const isPending = (row) => /pending|on hold/.test(state(row)) || state(row) === '-5';
+  const isWork = (row) => /work in progress|in work/.test(state(row)) || state(row) === '2';
+  const isOpen = (row) => /^(open|new)$/.test(state(row)) || state(row) === '1';
+  const overdue = (row) => !isClosed(row) && stamp(row.due_date) < now.getTime();
+  const dated = rows.map((row) => ({ ...row,
+    openedMonth: monthLabel(row.opened_at), updatedMonth: monthLabel(row.sys_updated_on),
+    dueMonth: monthLabel(row.due_date), closedWeek: closed ? weekLabel(row[closed]) : '',
   }));
-  const definitions = [
-    ['state', 'Tasks by state'], ['assignment_group', 'Tasks by assignment group'],
-    ['assigned_to', 'Tasks by assignee'], ['cmdb_ci', 'Tasks by configuration item'],
-    ['openedMonth', 'Opened by month'], ['updatedMonth', 'Updated by month'], ['dueMonth', 'Due by month'],
+  const derivedColumns = [
+    { key: 'openedMonth', label: 'Opened month' }, { key: 'updatedMonth', label: 'Updated month' },
+    { key: 'dueMonth', label: 'Due month' }, { key: 'closedWeek', label: 'Closed week (Monday)' },
   ];
-  const charts = definitions.map(([key, title]) => {
-    const chart = el('article');
-    chart.className = 'workbook-chart';
-    chart.append(el('h2', title));
-    const data = pivotTasks(dated, key, '', '', 'Count');
-    if (!key.endsWith('Month')) data.values.sort((a, b) => b.cells[0] - a.cells[0]);
-    for (const { label, cells: [count] } of data.values.slice(0, 25)) {
-      const bar = el('div');
-      bar.className = 'workbook-bar';
-      const meter = el('meter');
-      meter.max = Math.max(1, rows.length);
-      meter.value = count;
-      meter.setAttribute('aria-label', label);
-      bar.append(el('span', label), el('strong', count), meter);
-      chart.append(bar);
+  function card(id, title, data, group, type = 'column', stack = '', missing = '') {
+    const article = el('article');
+    article.className = 'workbook-chart';
+    article.append(el('h2', title));
+    article.append(el('p', `${data.length.toLocaleString()} matching tasks`));
+    if (missing) { article.append(el('p', missing)); return article; }
+    const controls = el('div');
+    controls.className = 'graph-controls';
+    const settings = [
+      ['group', 'Group by', [...columns, ...derivedColumns], group],
+      ['stack', 'Stacked by', [{ key: '', label: 'None' }, ...columns], stack],
+      ['type', 'Graph', [{ key: 'column', label: 'Columns' }, { key: 'stacked', label: 'Stacked columns' }, { key: 'grouped', label: 'Grouped columns' }, { key: 'doughnut', label: 'Doughnut' }], type],
+    ];
+    const selected = {};
+    for (const [key, label, choices, fallback] of settings) {
+      const setting = `graph:${id}:${key}`;
+      const value = chartSettings[setting] ?? fallback;
+      selected[key] = choices.some((choice) => choice.key === value) ? value : fallback;
+      const select = el('select');
+      select.setAttribute('aria-label', `${title}: ${label}`);
+      select.append(...choices.map(({ key, label }) => option(key, label)));
+      select.value = selected[key];
+      select.onchange = () => { chartSettings[setting] = select.value; rememberView(); render(); };
+      const wrapper = el('label', label + ' ');
+      wrapper.append(select);
+      controls.append(wrapper);
     }
-    if (data.values.length > 25) chart.append(el('p', `Showing 25 of ${data.values.length} groups. Use the pivot table for the full breakdown.`));
-    return chart;
-  });
+    drawGraph(article, chartSeries(data, selected.group, selected.stack), selected.type, title);
+    article.append(controls);
+    return article;
+  }
+  const overview = el('article');
+  overview.className = 'workbook-chart chart-overview';
+  overview.append(el('h2', 'Worksheet metrics'), el('p', `${rows.length} matching tasks`),
+    el('p', `${dated.filter(overdue).length} with a past due date`),
+    el('p', 'Graphs include every loaded matching row across all worksheet pages. Worksheet filters apply. Weekly groups start on Monday.'));
+  const missingService = service ? '' : 'Services Requested is not included in this task list. Add that column in GSEP and refresh to populate this graph.';
+  const missingClosed = closed ? '' : 'Closed at is not included in this task list. Add that column in GSEP and refresh to populate this graph.';
+  const charts = [
+    card('all', 'All Tasks', dated, 'state', 'doughnut'),
+    card('created', 'Service Requests Created This Month', dated.filter((row) => monthLabel(row.opened_at) === monthLabel(now)), 'state', 'doughnut'),
+    card('stale', 'WIP Tasks with No Updates in 7 Days', dated.filter((row) => isWork(row) && stamp(row.sys_updated_on) < now.getTime() - 7 * 86400000), service, 'column', '', missingService),
+    card('weekly', 'Total Closed - Weekly', dated.filter((row) => isClosed(row) && row.closedWeek), 'closedWeek', 'column', '', missingClosed),
+    card('deliverable', 'Deliverable Type', dated, service, 'column', '', missingService),
+    card('pastdue', 'Past Dues', dated.filter(overdue), 'state', 'doughnut'),
+    card('pastdue-service', 'Past Dues - Deliverable Type', dated.filter(overdue), service, 'column', '', missingService),
+    card('pending-substate', 'Pending - Sub States', dated.filter(isPending), substate, 'doughnut', '', substate ? '' : 'Sub State is not included in this task list. Add that column in GSEP and refresh to populate this graph.'),
+    card('pending-service', 'Pending - Deliverable Type', dated.filter(isPending), service, 'column', '', missingService),
+  ];
+  for (const [id, title, predicate] of [['pending', 'Pending', isPending], ['work', 'In Work', isWork], ['open', 'Open', isOpen], ['closed', 'Closed', isClosed]]) {
+    charts.push(card(`${id}-team`, `${title} - Team`, dated.filter(predicate), 'assigned_to', 'stacked', service, missingService));
+    if (id !== 'closed') charts.push(card(`${id}-team-overdue`, `${title} - Team - Past Due`, dated.filter((row) => predicate(row) && overdue(row)), 'assigned_to', 'stacked', service, missingService));
+  }
+  charts.push(card('closed-team-two-weeks', 'Closed - Team - Last Two Weeks', dated.filter((row) => isClosed(row) && stamp(row[closed]) >= now.getTime() - 14 * 86400000), 'closedWeek', 'grouped', 'assigned_to', missingClosed));
+  for (const [key, title] of [['assignment_group', 'Tasks by assignment group'], ['assigned_to', 'Tasks by assignee'], ['cmdb_ci', 'Tasks by configuration item'], ['openedMonth', 'Opened by month'], ['updatedMonth', 'Updated by month'], ['dueMonth', 'Due by month']]) {
+    charts.push(card(key, title, dated, key));
+  }
   const group = $('chart-column').selectedOptions[0];
   const measure = $('chart-value').selectedOptions[0];
   const aggregation = $('chart-aggregation').value;
@@ -683,24 +657,10 @@ function renderCharts(rows) {
   } else {
     const title = aggregation === 'Count' ? `Task count by ${group.textContent}` : `${aggregation} of ${measure.textContent} by ${group.textContent}`;
     custom.append(el('h2', title));
-    const values = pivotTasks(rows, group.value, '', measure?.value, aggregation).values
-      .filter(({ cells }) => Number.isFinite(cells[0]))
-      .sort((a, b) => Math.abs(b.cells[0]) - Math.abs(a.cells[0]));
-    const maximum = Math.max(1, Math.abs(values[0]?.cells[0] ?? 0));
-    const numberFormat = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 4 });
-    for (const { label, cells: [value] } of values.slice(0, 25)) {
-      const bar = el('div');
-      bar.className = 'workbook-bar';
-      const meter = el('meter');
-      meter.max = maximum;
-      meter.value = Math.abs(value);
-      meter.classList.toggle('negative', value < 0);
-      meter.setAttribute('aria-label', `${label}, ${numberFormat.format(value)}`);
-      bar.append(el('span', label), el('strong', numberFormat.format(value)), meter);
-      custom.append(bar);
-    }
-    if (!values.length) custom.append(el('p', 'No matching values for this chart.'));
-    if (values.length > 25) custom.append(el('p', `Showing the 25 largest values by magnitude out of ${values.length} groups.`));
+    const stackedBy = $('chart-stack').value;
+    const data = pivotTasks(rows, group.value, stackedBy, measure?.value, aggregation);
+    const values = data.values.map(({ label, cells }) => ({ label, cells: cells.map((value) => Number.isFinite(value) ? value : 0) }));
+    drawGraph(custom, { names: data.columns, values }, $('chart-type').value, title);
   }
   $('chart-grid').replaceChildren(overview, custom, ...charts);
 }
@@ -726,6 +686,13 @@ bind('fetch-remaining', 'click', () => fetchPage(false, true));
 bind('stop-fetch', 'click', () => fetchController?.abort());
 bind('search', 'input', () => { page = 0; rememberView(); render(); });
 bind('clear', 'click', () => { resetFilters(); rememberView(); render(); });
+bind('page-size', 'change', () => {
+  const selected = Number($('page-size').value);
+  pageSize = pageSizes.includes(selected) ? selected : 25;
+  page = 0;
+  rememberView();
+  render();
+});
 bind('previous', 'click', () => { page--; render(); });
 bind('next', 'click', () => { page++; render(); });
 bind('add-row', 'click', () => {
@@ -840,19 +807,20 @@ bind('column-form', 'submit', (event) => {
   render();
   if ($('columns-dialog').open) renderColumnSettings();
 });
-for (const id of ['pivot-row', 'pivot-column', 'pivot-value', 'aggregation', 'chart-column', 'chart-value', 'chart-aggregation']) {
+for (const id of ['chart-column', 'chart-value', 'chart-aggregation', 'chart-stack', 'chart-type']) {
   bind(id, 'change', () => {
-    pivotFields[id] = $(id).value;
+    chartSettings[id] = $(id).value;
     rememberView();
     render();
   });
 }
 function selectView(next) {
-  view = ['sheet', 'pivot', 'charts'].includes(next) ? next : 'sheet';
+  view = ['sheet', 'charts'].includes(next) ? next : 'sheet';
   for (const tab of document.querySelectorAll('[data-view]')) {
     const selected = tab.dataset.view === view;
     $(tab.dataset.view).hidden = !selected;
     tab.setAttribute('aria-pressed', String(selected));
+    tab.setAttribute('aria-current', selected ? 'page' : 'false');
   }
 }
 for (const button of document.querySelectorAll('[data-view]')) {

@@ -34,7 +34,8 @@ export function uniqueColumnValues(rows, column) {
   for (const row of rows) {
     const raw = displayValue(row, column);
     const key = filterValueKey(raw);
-    if (!values.has(key)) values.set(key, { key, label: String(raw ?? '').trim() || '(Blanks)' });
+    if (!values.has(key)) values.set(key, { key, label: String(raw ?? '').trim() || '(Blanks)', count: 0 });
+    values.get(key).count++;
   }
   return [...values.values()].sort((left, right) => {
     if (left.key === EMPTY_VALUE_KEY) return 1;

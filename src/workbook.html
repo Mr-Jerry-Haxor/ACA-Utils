@@ -8,65 +8,71 @@
   <link rel="stylesheet" href="workbook.css">
 </head>
 <body>
-  <header class="dashboard-header">
-    <div><p class="eyebrow">ACA-utils</p><h1>GSEP Workbook</h1><p id="workbook-status" role="status">Opening workbook…</p></div>
+  <header class="dashboard-header workbook-header">
+    <div><p class="eyebrow">ACA-utils / GSEP</p><h1>Ticket workbook</h1><p class="workbook-subtitle">Your tickets, working notes, and team insights.</p></div>
     <button id="close-workbook" class="button button-secondary" type="button">Close workbook</button>
   </header>
-  <main>
-    <div class="workbook-tools">
-      <label>Task list <select id="scope"><option value="true">Active</option><option value="false">Inactive</option></select></label>
-      <label>Inactive history <select id="inactive-range"><option value="6">Closed in last six months</option><option value="all">All closed tickets</option></select></label>
-      <button id="fetch" class="button button-primary" type="button">Refresh tickets</button>
-      <button id="more" class="button" type="button">Fetch next page</button>
-      <button id="fetch-remaining" class="button" type="button">Fetch remaining pages</button>
-      <button id="stop-fetch" class="button" type="button" hidden>Stop fetching</button>
+  <main class="workbook-shell">
+    <section class="source-panel" aria-label="Ticket source and loading">
+      <div class="workbook-tools source-controls">
+        <label>Task list <select id="scope"><option value="true">Active tickets</option><option value="false">Inactive tickets</option></select></label>
+        <label id="history-control" hidden>Inactive history <select id="inactive-range"><option value="3">Previous 3 months + current month</option><option value="all">All closed tickets</option></select></label>
+        <button id="fetch" class="button button-primary" type="button">Refresh tickets</button>
+        <button id="stop-fetch" class="button" type="button" hidden>Stop loading</button>
+        <details class="loading-options"><summary>Loading options</summary><div class="workbook-tools"><button id="more" class="button" type="button">Load next page</button><button id="fetch-remaining" class="button" type="button">Load remaining pages</button></div></details>
+        <span id="sync-state" class="sync-state">Ready to connect</span>
+      </div>
+      <p id="workbook-status" class="workbook-status" role="status">Opening workbook…</p>
+      <progress id="load-progress" aria-label="Tickets loaded" hidden></progress>
+    </section>
+    <div class="workbook-summary" aria-label="Worksheet summary">
+      <div><span>Loaded tickets</span><strong id="loaded-count">0</strong></div>
+      <div><span>Matching rows</span><strong id="matching-count">0</strong></div>
+      <div><span>Local rows</span><strong id="local-count">0</strong></div>
     </div>
-    <nav class="workbook-tools" aria-label="Workbook views">
-      <button class="button" type="button" data-view="sheet">Worksheet</button>
-      <button class="button" type="button" data-view="pivot">Pivot table</button>
-      <button class="button" type="button" data-view="charts">Charts</button>
-    </nav>
-    <section id="sheet">
-      <div class="workbook-tools">
-        <label>Search <input id="search" type="search"></label>
-        <button id="clear" class="button" type="button">Clear filters</button>
-        <button id="add-row" class="button" type="button">Add row</button>
-        <button id="undo-edit" class="button" type="button" disabled>Undo edit</button>
-        <button id="redo-edit" class="button" type="button" disabled>Redo edit</button>
-        <button id="add-column" class="button" type="button">Add column</button>
-        <button id="manage-columns" class="button" type="button">Column settings</button>
-        <button id="restore-rows" class="button" type="button">Restore hidden rows</button>
-        <button id="export" class="button" type="button">Export Excel</button>
+    <div class="workspace-panel">
+      <div class="workspace-heading">
+        <nav class="workbook-tabs" aria-label="Workbook views">
+          <button class="button" type="button" data-view="sheet" aria-controls="sheet">Tickets</button>
+          <button class="button" type="button" data-view="charts" aria-controls="charts">Charts</button>
+        </nav>
+        <button id="export" class="button button-secondary" type="button">Export Excel</button>
+      </div>
+      <div class="workbook-tools filter-toolbar">
+        <label class="workbook-search"><span>Search tickets</span><input id="search" type="search" placeholder="Search across all columns…"></label>
+        <button id="clear" class="button button-quiet" type="button">Clear filters</button>
+        <span class="filter-hint">Search and column filters also apply to charts.</span>
+      </div>
+    <section id="sheet" aria-label="Ticket worksheet">
+      <div class="workbook-tools edit-toolbar">
+        <details class="worksheet-options"><summary>Customize worksheet</summary><div class="workbook-tools">
+          <button id="add-row" class="button" type="button">Add row</button>
+          <button id="add-column" class="button" type="button">Add column</button>
+          <button id="manage-columns" class="button" type="button">Column settings</button>
+          <button id="restore-rows" class="button" type="button">Restore hidden rows</button>
+        </div></details>
+        <div class="history-actions" role="group" aria-label="Edit history"><button id="undo-edit" class="button" type="button" disabled>Undo</button><button id="redo-edit" class="button" type="button" disabled>Redo</button></div>
       </div>
       <div id="grid" class="workbook-grid" tabindex="0" aria-label="Task worksheet"></div>
-      <p class="feature-note">Enter formulas such as =SUM(A1:A5) in text cells. Formula addresses use the worksheet row numbers and column letters.</p>
-      <p class="feature-note">Use Tab or Shift+Tab across cells. In text cells, Enter moves down and Shift+Enter moves up.</p>
-      <p class="feature-note">Click a column heading to sort. Shift-click another heading to add a sort level.</p>
-      <div class="workbook-tools">
+      <div class="workbook-tools workbook-pagination">
+        <label>Rows per page <select id="page-size"><option value="10">10</option><option value="25" selected>25</option><option value="50">50</option><option value="100">100</option><option value="250">250</option></select></label>
         <button id="previous" class="button" type="button">Previous</button>
         <span id="page"></span>
         <button id="next" class="button" type="button">Next</button>
       </div>
-    </section>
-    <section id="pivot" hidden>
-      <p class="feature-note">Select a result to inspect the contributing rows.</p>
-      <div class="workbook-tools">
-        <label>Rows <select id="pivot-row"></select></label>
-        <label>Columns <select id="pivot-column"></select></label>
-        <label>Values <select id="pivot-value"></select></label>
-        <label>Summarize by <select id="aggregation"><option>Count</option><option>Sum</option><option>Average</option><option>Minimum</option><option>Maximum</option></select></label>
-        <button id="export-pivot" class="button" type="button">Export pivot</button>
-      </div>
-      <div id="pivot-grid" class="workbook-grid" tabindex="0" aria-label="Pivot results"></div>
+      <details class="worksheet-help"><summary>Keyboard shortcuts and formulas</summary><p>Tab / Shift+Tab moves across cells. Enter / Shift+Enter moves down or up in text cells. Click a heading to sort; Shift-click to add another sort level.</p><p>Use formulas such as =SUM(A1:A5). Column letters and worksheet row numbers identify each cell.</p></details>
     </section>
     <section id="charts" hidden aria-label="Task metrics">
-      <div class="workbook-tools">
+      <details class="custom-chart-options" open><summary>Build a custom chart</summary><div class="workbook-tools">
+        <label>Graph <select id="chart-type"><option value="column">Columns</option><option value="stacked">Stacked columns</option><option value="grouped">Grouped columns</option><option value="doughnut">Doughnut</option></select></label>
+        <label>Stacked by <select id="chart-stack"></select></label>
         <label>Chart group <select id="chart-column"></select></label>
         <label>Value field <select id="chart-value"></select></label>
         <label>Summarize by <select id="chart-aggregation"><option>Count</option><option>Sum</option><option>Average</option><option>Minimum</option><option>Maximum</option></select></label>
       </div>
-      <div id="chart-grid"></div>
+      </details><div id="chart-grid"></div>
     </section>
+    </div>
   </main>
   <dialog id="column-dialog" aria-labelledby="column-dialog-title">
     <form id="column-form">
@@ -104,17 +110,6 @@
       <button id="apply-values" class="button button-primary" type="button">Apply filter</button>
       <button id="clear-values" class="button" type="button">Clear filter</button>
       <button id="cancel-values" class="button" type="button">Cancel</button>
-    </div>
-  </dialog>
-  <dialog id="pivot-detail-dialog" aria-labelledby="pivot-detail-title">
-    <h2 id="pivot-detail-title">Pivot detail</h2>
-    <p id="pivot-detail-count" role="status"></p>
-    <div id="pivot-detail-grid" class="workbook-grid" tabindex="0" aria-label="Contributing tasks"></div>
-    <div class="workbook-tools">
-      <button id="pivot-detail-prev" class="button" type="button">Previous</button>
-      <button id="pivot-detail-next" class="button" type="button">Next</button>
-      <button id="pivot-detail-export" class="button" type="button">Export detail</button>
-      <form method="dialog"><button class="button" type="submit">Close</button></form>
     </div>
   </dialog>
 </body>

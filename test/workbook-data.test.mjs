@@ -89,7 +89,10 @@ test('workbook pivot groups along both axes and preserves zero and blank values'
 
 test('inactive queries constrain closed date without broadening group or activity conditions', () => {
   const since = closedSinceDate(new Date('2026-08-31T12:00:00Z'));
-  assert.equal(since, '2026-02-28');
+  assert.equal(since, '2026-05-01');
+  assert.equal(closedSinceDate(new Date('2026-12-04T12:00:00Z')), '2026-09-01');
+  assert.equal(closedSinceDate(new Date('2026-01-15T12:00:00Z')), '2025-10-01');
+  assert.equal(closedSinceDate(new Date('2026-11-30T19:00:00Z')), '2026-09-01');
   const query = taskQuery(false, since);
   assert.equal(isGsepTaskQuery(query, false, since), true);
   assert.equal(isGsepTaskQuery(query, false), false);
