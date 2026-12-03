@@ -3,7 +3,7 @@
   "name": "ACA-utils",
   "version": "1.0.0",
   "description": "Central Scorecard, ESATS, and GSEP dashboards.",
-  "permissions": ["tabs"],
+  "permissions": ["tabs", "storage"],
   "host_permissions": [
     "https://scorecard-ui.tas-ewd.apps.boeing.com/*",
     "https://scorecard-api.tas-ewd.apps.boeing.com/*",

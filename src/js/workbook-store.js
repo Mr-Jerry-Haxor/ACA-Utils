@@ -17,3 +17,25 @@ export async function workbookStorage(scope, snapshot) {
     db.close();
   }
 }
+
+
+export async function workbookStorageBatch(entries) {
+  const db = await new Promise((resolve, reject) => {
+    const request = indexedDB.open('aca-gsep-workbook', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('worksheets');
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('worksheets', 'readwrite');
+      const store = tx.objectStore('worksheets');
+      for (const [key, value] of entries) {
+        if (value === null) store.delete(key);
+        else store.put(value, key);
+      }
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error ?? new Error('Workbook update was interrupted.'));
+    });
+  } finally { db.close(); }
+}

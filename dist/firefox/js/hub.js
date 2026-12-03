@@ -7,7 +7,7 @@ const loaded = new Set();
 let selected = '';
 
 for (const button of document.querySelectorAll('[data-dashboard]')) button.addEventListener('click', () => select(button.dataset.dashboard));
-addEventListener('message', async (event) => {
+addEventListener('message', (event) => {
   if (event.data?.source === 'aca-dashboard' && event.data.type === 'close' && event.source === frames.get('scorecard')?.contentWindow) {
     frames.get('scorecard').hidden = true;
     return;
@@ -16,21 +16,12 @@ addEventListener('message', async (event) => {
     frames.get('gsep').hidden = true;
     return;
   }
-  const frame = frames.get('esats');
-  if (!frame || event.source !== frame.contentWindow || event.data?.source !== 'aca-esats-dashboard') return;
-  if (event.data.type === 'request-auth-token' && event.data.version === 1) {
-    const response = await (globalThis.browser ?? globalThis.chrome).runtime.sendMessage({ source: 'aca-central-hub', type: 'get-esats-token' });
-    frame.contentWindow.postMessage({
-      source: 'aca-central-hub', type: 'esats-token', requestId: event.data.requestId,
-      token: response?.token ?? '', error: response?.ok ? '' : response?.error ?? 'Sign in to ESATS to continue.',
-    }, location.origin);
-    document.getElementById('hub-auth-status').textContent = response?.ok ? 'ESATS session connected' : 'Sign in to ESATS in another tab';
-  }
 });
 
 function select(key) {
   if (!files[key]) return;
   selected = key;
+  document.getElementById('hub-auth-status').textContent = key === 'esats' ? 'ESATS uses the saved session token' : 'Select a dashboard';
   for (const button of document.querySelectorAll('[data-dashboard]')) button.setAttribute('aria-selected', String(button.dataset.dashboard === key));
   loading.textContent = `Loading ${labels[key]}…`;
   loading.hidden = !(!frames.has(key) || !loaded.has(key));

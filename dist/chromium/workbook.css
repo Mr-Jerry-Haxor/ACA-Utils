@@ -16,10 +16,6 @@
 .workbook-grid .worksheet-table td input,
 .workbook-grid .worksheet-table td select,
 .workbook-grid .worksheet-table th input { width:var(--column-width,160px); }
-.workbook-grid .worksheet-table.freeze-first-column th:nth-child(2),
-.workbook-grid .worksheet-table.freeze-first-column td:nth-child(2) { position:sticky; left:0; }
-.workbook-grid .worksheet-table.freeze-first-column td:nth-child(2) { z-index:2; background:#f6fbfd; }
-.workbook-grid .worksheet-table.freeze-first-column th:nth-child(2) { z-index:6; }
 .workbook-grid output { display:block; font-weight:600; color:#284e63; }
 [data-view][aria-pressed="true"] { background:#dfeff7; }
 #column-dialog { max-width:calc(100vw - 2rem); border:1px solid #b7cad4; border-radius:.5rem; }
@@ -27,7 +23,6 @@
 #column-form { display:grid; gap:.8rem; }
 #column-list { display:grid; gap:.4rem; max-height:55vh; overflow:auto; margin-bottom:.8rem; }
 .workbook-column-setting { display:flex; flex-wrap:wrap; justify-content:space-between; gap:.6rem; }
-.workbook-column-setting input[type="number"] { width:5rem; }
 #chart-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr)); gap:1rem; }
 .workbook-chart { min-width:0; padding:1rem; background:#fff; border:1px solid #cbdbe3; border-radius:.3rem; }
 .workbook-chart h2 { margin:-1rem -1rem .75rem; padding:.7rem 1rem; background:#f5f5f8; font-size:1rem; font-weight:500; }
@@ -118,3 +113,68 @@ dialog::backdrop { background:#173f5655; }
 .worksheet-table th:first-child, .worksheet-table td:first-child { min-width:110px; width:110px; }
 .row-hide { border:1px solid #dce5ec; border-radius:4px; padding:.2rem .4rem; margin-left:.4rem; background:transparent; color:#647789; font-size:.75rem; cursor:pointer; }
 .row-hide:hover { color:#175f83; background:#e8f1f7; }
+
+.source-label { font-weight:600; color:#31566a; padding:.5rem 0; }
+.keep-history-option { display:flex!important; align-items:center; gap:.5rem!important; font-size:.82rem; color:#526979; }
+.keep-history-option input { min-height:0; }
+.closed-history { margin-top:1.5rem; padding-top:1.25rem; border-top:1px solid #dce5ec; }
+.closed-history h2 { font-size:1.05rem; }
+.closed-history p, #history-page { font-size:.82rem; color:#647789; }
+
+#columns-dialog { width:min(1180px,calc(100vw - 2rem)); max-height:90vh; }
+#columns-dialog-help { color:#526979; margin-bottom:.5rem; }
+.column-settings-note { color:#647789; font-size:.82rem; }
+.column-settings-toolbar { align-items:center; margin:1rem 0; }
+#column-order-status { font-size:.82rem; color:#276b62; }
+#column-list { gap:.6rem; padding:.2rem; }
+.workbook-column-setting { display:grid; grid-template-columns:auto minmax(140px,1fr) 90px 140px 64px; align-items:center; gap:.85rem; padding:.8rem; border:1px solid #dce5ec; border-radius:8px; background:#fff; }
+.workbook-column-setting:focus-within { border-color:#175f83; box-shadow:0 0 0 2px #175f8315; }
+.column-order-controls { display:flex; align-items:end; gap:.25rem; }
+.column-order-controls label, .workbook-column-setting > label { display:grid; gap:.3rem; color:#526979; font-size:.76rem; }
+.column-order-controls select { min-width:3.7rem; }
+.column-order-controls .column-move { min-height:34px; padding:.35rem .55rem; }
+.workbook-column-setting select { min-height:34px; padding:.35rem; border:1px solid #cbd7e0; border-radius:5px; }
+.workbook-column-setting button:disabled { opacity:.4; cursor:default; }
+.column-identity { min-width:0; }
+.column-identity label { display:flex; align-items:center; gap:.5rem; font-weight:600; overflow-wrap:anywhere; }
+.column-kind { display:block; color:#647789; font-size:.72rem; padding-left:1.6rem; margin-top:.3rem; }
+.column-is-hidden { background:#f6f8fa; }
+.column-is-hidden .column-identity label { color:#647789; }
+@media(max-width:850px) {
+  .workbook-column-setting { grid-template-columns:auto minmax(0,1fr); gap:.75rem; }
+  .workbook-column-setting > label, .workbook-column-setting > button { grid-column:auto; }
+}
+
+.column-behavior { display:grid; gap:.55rem; }
+.column-behavior label { display:flex; align-items:center; gap:.4rem; white-space:nowrap; color:#526979; font-size:.8rem; }
+.workbook-grid .frozen-column { position:sticky; z-index:2; background:#fff; box-shadow:1px 0 #cbd7e0; }
+.workbook-grid th.frozen-column { z-index:6; background:#f0f5f8; }
+.workbook-grid tr:nth-child(even) td.frozen-column { background:#f6f8fa; }
+.workbook-grid td.readonly-cell input { color:#526979; cursor:text; }
+.workbook-grid td.readonly-cell input:focus { border-color:#cbd7e0; background:#f8fafc; }
+@media(max-width:1050px) {
+  .workbook-column-setting { grid-template-columns:auto minmax(150px,1fr) auto; }
+}
+@media(max-width:650px) {
+  .workbook-column-setting { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+  .column-identity { grid-column:1/-1; grid-row:1; }
+  .column-order-controls { grid-column:1/-1; }
+}
+
+.workbook-column-setting > label { min-width:0; }
+.workbook-column-setting > label select { min-width:0; width:100%; max-width:100%; }
+@media(max-width:1050px) { .column-edit-placeholder { display:none; } }
+
+.workbook-grid .worksheet-table th:not(.frozen-column) { position:relative; }
+.workbook-grid .worksheet-table th .column-sort { display:block; width:var(--column-width,160px); padding:0 8px 0 0; text-align:left; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.workbook-grid .column-resize-handle { position:absolute; top:0; bottom:0; right:-1px; width:9px; z-index:8; cursor:col-resize; touch-action:none; }
+.column-resize-handle::after { content:''; position:absolute; top:8px; bottom:8px; left:4px; width:2px; border-radius:2px; background:#b5c8d5; opacity:.35; }
+.column-resize-handle:hover::after, .column-resize-handle:focus-visible::after { opacity:1; background:#175f83; }
+.column-resize-handle:focus-visible { outline:2px solid #175f83; outline-offset:-2px; }
+.resizing-column, .resizing-column * { cursor:col-resize!important; user-select:none!important; }
+.workbook-grid output { width:var(--column-width,160px); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.workbook-grid .history-table th, .workbook-grid .history-table td { width:calc(var(--column-width,160px) + 1.2rem); max-width:calc(var(--column-width,160px) + 1.2rem); }
+.history-cell-content, .history-column-label { display:block; width:var(--column-width,160px); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#workbook-cell-tooltip { position:fixed; z-index:2147483640; max-width:min(480px,calc(100vw - 24px)); max-height:min(280px,40vh); padding:.75rem 1rem; overflow:auto; border:1px solid #486779; border-radius:8px; background:#173f56; color:#fff; box-shadow:0 8px 24px #173f5633; font-size:.85rem; line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere; }
+
+.workbook-grid td input { text-overflow:ellipsis; }

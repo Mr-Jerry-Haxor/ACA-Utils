@@ -52,7 +52,8 @@ const content = new Map([
   ['/workbook-data.js', ['text/javascript', await fs.readFile('src/js/workbook-data.js')]],
   ['/workbook-store.js', ['text/javascript', await fs.readFile('src/js/workbook-store.js')]],
   ['/', ['text/html', `<!doctype html><output>WAITING</output><script type="module">
-    import { workbookStorage } from '/workbook-store.js';
+    import { workbookStorage, workbookStorageBatch } from '/workbook-store.js';
+    import { parseTaskPage } from '/workbook-data.js';
     import { chartSeries, drawGraph } from '/js/workbook-charts.js';
     const output = document.querySelector('output');
     async function waitFor(predicate, message) {
@@ -62,7 +63,53 @@ const content = new Map([
       }
       throw new Error(message);
     }
+    async function exerciseRefreshReconciliation(activeCount) {
+      const activePage = parseTaskPage(await (await fetch('/replay/true/1')).text());
+      const inactivePage = parseTaskPage(await (await fetch('/replay/false/1')).text());
+      const first = activePage.rows[0];
+      const closed = inactivePage.rows.find((row) => !activePage.rows.some((active) => active.id === row.id));
+      if (!closed) throw new Error('Fixture needs a distinct closed ticket.');
+      const field = activePage.columns[0].key;
+      const seed = {
+        columns: activePage.columns, rows: [{ ...first, values: { ...first.values, [field]: 'STALE_SOURCE' } }, { ...closed, values: { ...closed.values, state: 'Open' } }],
+        custom: [{ key: 'custom-sync-note', label: 'Sync note' }], manual: [],
+        edits: { [first.id]: { [field]: 'STALE_OVERRIDE', 'custom-sync-note': 'Keep active note' }, [closed.id]: { 'custom-sync-note': 'Keep closed note' } },
+        rowAddresses: [first.id, closed.id], hiddenRows: [closed.id], next: null, total: 2,
+      };
+      await workbookStorageBatch([['true', seed], ['false', { ...seed, rows: [closed] }], ['history-options', null], ['view:true', null]]);
+      const frame = document.createElement('iframe');
+      frame.style.width = '1200px';
+      frame.src = '/workbook.html';
+      document.body.append(frame);
+      const element = (id) => frame.contentDocument?.getElementById(id);
+      await waitFor(async () => element('stop-fetch')?.hidden === true && (await workbookStorage('true'))?.rows.length === activeCount, 'Default active refresh did not complete.');
+      let saved = await workbookStorage('true');
+      if (saved.rows.find((row) => row.id === first.id)?.values[field] !== first.values[field] || saved.edits[first.id]?.[field] != null) throw new Error('Standard source data stayed stale after refresh.');
+      if (saved.edits[first.id]?.['custom-sync-note'] !== 'Keep active note') throw new Error('Refresh lost custom-column data.');
+      if (JSON.stringify(saved).includes(closed.id) || await workbookStorage('false') != null) throw new Error('Closed ticket remains in IndexedDB with history disabled.');
+      if (!element('closed-history').hidden || element('keep-closed-history').checked) throw new Error('Closed history is enabled by default.');
+      if (element('grid').querySelectorAll('tbody tr').length !== 25) throw new Error('Background loading exceeded 25 visible rows.');
+      if (frame.contentWindow.__taskRequests.some((scope) => scope === 'false')) throw new Error('Default refresh persisted or requested inactive tickets without history enabled.');
+      frame.remove();
+      // Seed a previously active ticket that is now confirmed in the inactive list.
+      saved.rows.push({ ...closed, values: { ...closed.values, state: 'Open' } });
+      saved.edits[closed.id] = { 'custom-sync-note': 'Archive this note' };
+      await workbookStorageBatch([['true', saved], ['history-options', { enabled: true }]]);
+      const enabledFrame = document.createElement('iframe');
+      enabledFrame.src = '/workbook.html';
+      document.body.append(enabledFrame);
+      const enabled = (id) => enabledFrame.contentDocument?.getElementById(id);
+      await waitFor(async () => enabled('stop-fetch')?.hidden === true && (await workbookStorage('false'))?.rows.some((row) => row.id === closed.id), 'Opt-in closed history did not load.');
+      const archived = await workbookStorage('false');
+      if (archived.edits[closed.id]?.['custom-sync-note'] !== 'Archive this note') throw new Error('Closed-history migration lost custom notes.');
+      if ((await workbookStorage('true')).rows.some((row) => row.id === closed.id)) throw new Error('Closed ticket appears in the main table storage.');
+      if (enabled('closed-history').hidden || !enabled('history-grid').querySelector('table')) throw new Error('History was not shown below the main table.');
+      enabled('keep-closed-history').click();
+      await waitFor(async () => enabled('closed-history').hidden && await workbookStorage('false') == null, 'Turning history off did not delete its saved table.');
+      enabledFrame.remove();
+    }
     async function exerciseWorkbook(activeCount, inactiveCount) {
+      await workbookStorage('history-options', { enabled: true });
       await workbookStorage('view:true', { view: 'pivot', pivotFields: { 'chart-type': 'grouped' } });
       const frame = document.createElement('iframe');
       frame.src = '/workbook.html';
@@ -83,27 +130,44 @@ const content = new Map([
       frame.style.width = '390px';
       if (frame.contentDocument.documentElement.scrollWidth > frame.contentWindow.innerWidth) throw new Error('Workbook overflows at a narrow viewport.');
       frame.style.width = '1200px';
+      if (![...element('grid').querySelectorAll('tbody input[data-sheet-cell]')].filter((input) => input.getAttribute('aria-label') !== 'Sync note').every((input) => input.readOnly)) throw new Error('Fetched columns are not read only by default.');
       const win = frame.contentWindow;
       element('page-size').value = '50';
       element('page-size').dispatchEvent(new win.Event('change'));
       if (element('grid').querySelectorAll('tbody tr').length !== 50) throw new Error('Rows-per-page selection did not resize the table.');
       element('next').click();
-      if (!element('page').textContent.startsWith('Page 2 of')) throw new Error('Pagination did not advance with selected page size.');
+      if (!element('page').textContent.includes('Page 2 of')) throw new Error('Pagination did not advance with selected page size.');
       element('previous').click();
+      element('page-size').value = '25';
+      element('page-size').dispatchEvent(new win.Event('input'));
+      if (element('grid').querySelectorAll('tbody tr').length !== 25 || !element('page').textContent.includes('Showing 1–25')) throw new Error('Selecting 25 does not limit the main table to exactly 25 rows. ' + JSON.stringify({rows:element('grid').querySelectorAll('tbody tr').length,footer:element('page').textContent,size:element('page-size').value}));
+      element('page-size').value = '50';
+      element('page-size').dispatchEvent(new win.Event('change'));
+      if (element('history-grid').querySelectorAll('tbody tr').length !== 50) throw new Error('Closed history is not separately paginated.');
       element('add-column').click();
       element('column-name').value = 'QA status';
       element('column-options').value = 'Ready' + String.fromCharCode(10) + 'Review';
       element('column-form').requestSubmit();
       element('manage-columns').click();
-      const width = frame.contentDocument.querySelector('input[aria-label="Width for QA status"]');
-      width.value = '240';
-      width.dispatchEvent(new win.Event('change'));
-      element('freeze-first-column').click();
+      if (frame.contentDocument.querySelector('input[aria-label^="Width for"]')) throw new Error('Column settings still contains width inputs.');
+      if (!frame.contentDocument.querySelector('input[aria-label="Freeze Short description"]')?.checked) throw new Error('Short description is not frozen by default.');
+      frame.contentDocument.querySelector('input[aria-label="Freeze Number"]').click();
       element('columns-dialog').close();
+      const handle = element('grid').querySelector('[aria-label="Resize QA status"]');
+      const startX = handle.getBoundingClientRect().left;
+      handle.dispatchEvent(new win.PointerEvent('pointerdown', {button:0,pointerId:1,clientX:startX,bubbles:true}));
+      frame.contentDocument.dispatchEvent(new win.PointerEvent('pointermove', {pointerId:1,clientX:startX+80,bubbles:true}));
+      frame.contentDocument.dispatchEvent(new win.PointerEvent('pointerup', {pointerId:1,clientX:startX+80,bubbles:true}));
+      await waitFor(async () => (await workbookStorage('true'))?.widths?.[element('grid').querySelector('[aria-label="Resize QA status"]').closest('th').dataset.columnKey] === 240, 'Dragged column width did not save in the background.');
       const resized = frame.contentDocument.querySelector('td select[aria-label="QA status"]');
-      if (resized.getBoundingClientRect().width !== 240 || !element('grid').querySelector('.freeze-first-column')) {
+      if (resized.getBoundingClientRect().width !== 240 || element('grid').querySelectorAll('th.frozen-column').length !== 2) {
         throw new Error('Column width or freeze settings did not apply.');
       }
+      element('grid').scrollLeft = 800;
+      const frozenNumber = element('grid').querySelector('input[aria-label="Search Number"]').closest('th').getBoundingClientRect();
+      const frozenDescription = element('grid').querySelector('input[aria-label="Search Short description"]').closest('th').getBoundingClientRect();
+      if (Math.abs(frozenNumber.right - frozenDescription.left) > 2) throw new Error('Frozen columns overlap or drift while horizontally scrolling.');
+      element('grid').scrollLeft = 0;
       const cell = frame.contentDocument.querySelector('td select[aria-label="QA status"]');
       if (!cell || cell.options.length !== 3) throw new Error('Custom dropdown choices did not render.');
       cell.focus();
@@ -133,6 +197,55 @@ const content = new Map([
       const effort = frame.contentDocument.querySelector('td input[aria-label="QA effort"]');
       effort.value = '=2+3';
       effort.dispatchEvent(new win.Event('change'));
+      const longValue = 'Full cell value: ' + 'This content extends beyond the column width. '.repeat(12);
+      effort.value = longValue;
+      effort.dispatchEvent(new win.Event('change'));
+      const hoverCell = effort.closest('td');
+      hoverCell.dispatchEvent(new win.PointerEvent('pointerover', { bubbles:true }));
+      if (element('workbook-cell-tooltip').hidden || element('workbook-cell-tooltip').textContent !== longValue) throw new Error('Hover does not show the full overflowing cell value.');
+      hoverCell.dispatchEvent(new win.PointerEvent('pointerout', { bubbles:true }));
+      effort.value = '=2+3';
+      effort.dispatchEvent(new win.Event('change'));
+      const effortHandle = element('grid').querySelector('[aria-label="Resize QA effort"]');
+      effortHandle.dispatchEvent(new win.KeyboardEvent('keydown', { key:'ArrowRight', bubbles:true,cancelable:true }));
+      if (effortHandle.getAttribute('aria-valuenow') !== '170') throw new Error('Keyboard column resizing failed.');
+      element('manage-columns').click();
+      const findSetting = (label) => frame.contentDocument.querySelector('[aria-label="' + label + '"]');
+      const originalLetter = findSetting('Filter QA status values').closest('th').querySelector('button').textContent.split(' · ')[0];
+      const moveStatus = () => {
+        const position = findSetting('Position for QA status');
+        position.value = '2';
+        position.dispatchEvent(new win.Event('change'));
+      };
+      moveStatus();
+      if (!element('grid').querySelector('thead').rows[0].cells[3].textContent.includes('QA status')) throw new Error('Custom column did not move to third position.');
+      if (element('matching-count').textContent !== '1') throw new Error('Column ordering lost value filters.');
+      if (frame.contentDocument.activeElement !== findSetting('Position for QA status')) throw new Error('Position control lost keyboard focus after moving.');
+      findSetting('Move QA status up').click();
+      if (!element('grid').querySelector('thead').rows[0].cells[2].textContent.includes('QA status')) throw new Error('Move up did not reorder the column.');
+      findSetting('Move QA status down').click();
+      element('reset-column-order').click();
+      const header = element('grid').querySelector('thead').rows[0];
+      if (!header.cells[header.cells.length - 2].textContent.includes('QA status')) throw new Error('Reset did not restore the default column order.');
+      moveStatus();
+      if (!element('grid').querySelector('thead').rows[0].cells[3].textContent.startsWith(originalLetter + ' · ')) throw new Error('Reordering changed formula column letters.');
+      findSetting('Read only Number').click();
+      if (element('grid').querySelector('input[aria-label="Number"]').readOnly) throw new Error('Cannot unlock a fetched column.');
+      findSetting('Read only QA status').click();
+      const locked = element('grid').querySelector('select[aria-label="QA status"]');
+      if (!locked.disabled) throw new Error('Custom dropdown did not become read only.');
+      element('columns-dialog').close();
+      const beforeLocked = locked.closest('tr').cells[2].querySelector('[data-sheet-cell]');
+      beforeLocked.focus();
+      beforeLocked.dispatchEvent(new win.KeyboardEvent('keydown', {key:'Tab',bubbles:true,cancelable:true}));
+      if (frame.contentDocument.activeElement !== locked.closest('tr').cells[4].querySelector('[data-sheet-cell]')) throw new Error('Keyboard navigation gets trapped by a read-only dropdown.');
+      element('manage-columns').click();
+      locked.value = 'Review';
+      locked.dispatchEvent(new win.Event('change'));
+      if (locked.value !== 'Ready') throw new Error('Read-only custom column accepted an edit.');
+      findSetting('Read only QA status').click();
+      findSetting('Read only QA effort').click();
+      element('columns-dialog').close();
       frame.contentDocument.querySelector('[data-view="charts"]').click();
       if (!element('chart-grid').textContent.includes('1 matching tasks')) throw new Error('Charts ignored the worksheet filter.');
       for (const [id, label] of [['chart-column', 'QA status'], ['chart-value', 'QA effort'], ['chart-aggregation', 'Sum']]) {
@@ -159,11 +272,17 @@ const content = new Map([
       frame.contentWindow.location.reload();
       await reloaded;
       await ready();
+      if ((await workbookStorage('true')).columnOrder?.[2] !== (await workbookStorage('true')).custom.find((column) => column.label === 'QA status')?.key) throw new Error('Column order did not survive refresh and reload.');
       if (element('chart-type').value !== 'stacked' || element('chart-stack').value !== 'state') throw new Error('Chart type or stack settings did not survive reload.');
       if (element('page-size').value !== '50') throw new Error('Rows-per-page preference did not survive reload.');
       if (element('charts').hidden || !element('chart-grid').textContent.includes('1 matching tasks')) {
         throw new Error('The filtered chart view did not survive a reload.');
       }
+      frame.contentDocument.querySelector('[data-view="sheet"]').click();
+      if (!element('grid').querySelector('thead').rows[0].cells[3].textContent.includes('QA status')) throw new Error('Saved display order was not applied on reload.');
+      if (element('grid').querySelector('input[aria-label="Number"]').readOnly || !element('grid').querySelector('input[aria-label="QA effort"]').readOnly) throw new Error('Read-only choices did not survive reload.');
+      if (element('grid').querySelector('select[aria-label="QA status"]').getBoundingClientRect().width !== 240) throw new Error('Dragged width did not survive reload.');
+      if (element('grid').querySelectorAll('th.frozen-column').length !== 2) throw new Error('Frozen columns did not survive reload.');
     }
     try {
       const graphTest = document.createElement('div');
@@ -171,6 +290,7 @@ const content = new Map([
       drawGraph(graphTest, chartSeries(allCategories, 'category', 'team'), 'stacked', 'All categories');
       if (graphTest.querySelectorAll('details tbody tr').length !== 40 || graphTest.querySelectorAll('svg rect title').length !== 80) throw new Error('Graphs omitted categories beyond 25.');
       const launcherFrame = document.createElement('iframe');
+      launcherFrame.style.width = '1000px';
       launcherFrame.src = '/launcher-test';
       document.body.append(launcherFrame);
       await waitFor(() => launcherFrame.contentDocument?.getElementById('shell')?.shadowRoot?.querySelector('button'), 'Shadow navigation launcher missing.');
@@ -178,13 +298,26 @@ const content = new Map([
       const root = doc.getElementById('shell').shadowRoot;
       const button = root.querySelector('button');
       if (doc.querySelector('#aca-gsep-workbook-launch')) throw new Error('Launcher was added outside the Polaris header.');
-      if (button.nextElementSibling?.getAttribute('role') !== 'search') throw new Error('Launcher is not immediately left of Polaris search.');
+      const searchContainer = root.querySelector('.search-container');
+      const controls = root.querySelector('.polaris-header-controls');
+      if (button.parentElement !== controls || button.nextElementSibling !== searchContainer) throw new Error('Launcher must be a header-controls sibling immediately before search-container.');
+      const buttonRect = button.getBoundingClientRect();
+      const searchRect = searchContainer.getBoundingClientRect();
+      const controlsRect = controls.getBoundingClientRect();
+      if (Math.abs((buttonRect.top + buttonRect.bottom) / 2 - (controlsRect.top + controlsRect.bottom) / 2) > 1 || buttonRect.right > searchRect.left || buttonRect.height !== 32) throw new Error('Launcher is misaligned or overlaps Polaris search. ' + JSON.stringify({button: buttonRect.toJSON(), search: searchRect.toJSON(), controls: controlsRect.toJSON()}));
+      // ServiceNow can rerender its search wrapper without replacing the button.
+      const replacement = searchContainer.cloneNode(true);
+      searchContainer.remove();
+      controls.prepend(replacement);
+      await waitFor(() => button.nextElementSibling === replacement, 'Launcher did not realign after search rerender.');
+      if (root.querySelectorAll('#aca-gsep-workbook-launch').length !== 1) throw new Error('Duplicate launchers after rerender.');
       if (launcherFrame.contentWindow.getComputedStyle(doc.querySelector('.hub-loading')).display !== 'none') throw new Error('Hub loading panel hides completed dashboards.');
       button.click();
       const overlay = doc.getElementById('aca-gsep-workbook-overlay');
-      if (!overlay || overlay.getBoundingClientRect().top < root.querySelector('header').getBoundingClientRect().bottom) throw new Error('Workbook covers native navbar.');
+      if (!overlay || overlay.getBoundingClientRect().top < controls.getBoundingClientRect().bottom) throw new Error('Workbook covers native navbar.');
       launcherFrame.remove();
       const coverage = await (await fetch('/replay-coverage')).json();
+      await exerciseRefreshReconciliation(coverage.true.loaded);
       await exerciseWorkbook(coverage.true.loaded, coverage.false.total);
       output.textContent = 'GSEP_REPLAY_PASS ' + coverage.true.loaded + '/' + coverage.true.total + ' ' + coverage.false.loaded + '/' + coverage.false.total;
     } catch (error) {
@@ -201,7 +334,8 @@ content.set('/launcher-test', ['text/html', `<!doctype html><head><link rel="sty
 <script>
 window.chrome = {runtime:{getURL: () => '/blank'}};
 const root = document.getElementById('shell').attachShadow({mode:'open'});
-root.innerHTML = '<header style="height:60px;display:flex"><div role="search">Search</div></header>';
+root.innerHTML = '<style>.polaris-header-controls{display:flex;align-items:center;height:60px}.search-container{display:flex;align-items:center;flex:1;height:40px}.polaris-search{width:100%}.utility-menu{display:flex;align-items:center}.contextual-zone-button{display:inline-flex;width:32px;height:32px;align-items:center;justify-content:center}sn-search-input-wrapper{display:block;height:32px}</style><div class="polaris-header-controls can-animate"><div class="search-container"><div class="polaris-search polaris-enabled"><sn-search-input-wrapper></sn-search-input-wrapper></div></div><div class="utility-menu-container"><div class="utility-menu can-animate"><span role="button" class="contextual-zone-button" aria-label="Sidebar discussions">C</span><span role="button" class="contextual-zone-button" aria-label="Show help">?</span><span role="button" class="contextual-zone-button" aria-label="Show notifications">N</span><div role="button" class="contextual-zone-button user-menu" aria-label="User menu">U</div></div></div></div>';
+root.querySelector('sn-search-input-wrapper').attachShadow({mode:'open'}).innerHTML = '<input type="search" aria-label="Polaris search" style="box-sizing:border-box;height:32px;width:100%">';
 </script><script src="/launcher.js"></script></body>`]);
 content.set('/blank', ['text/html', '<!doctype html><title>Workbook frame</title>']);
 for (const file of ['workbook.html', 'workbook.css', 'styles.css']) {
@@ -211,6 +345,7 @@ for (const file of ['workbook.html', 'workbook.css', 'styles.css']) {
 }
 content.set('/replay-fetch.js', ['text/javascript', `
   const originalFetch = window.fetch.bind(window);
+  window.__taskRequests = [];
   window.fetch = async (target, options) => {
     const url = new URL(target, location.href);
     if (url.origin !== 'https://boeing.service-now.com') return originalFetch(target, options);
@@ -218,6 +353,7 @@ content.set('/replay-fetch.js', ['text/javascript', `
     const params = post ? options.body : url.searchParams;
     const scope = params.get('sysparm_query')?.match(/^active=(true|false)/)?.[1];
     const first = params.get('sysparm_first_row');
+    window.__taskRequests.push(scope);
     if (url.pathname !== '/task_list.do' || !scope || !first || params.get('sysparm_view') !== 'catalog') {
       throw new Error('Unexpected task request.');
     }
@@ -258,9 +394,9 @@ const server = http.createServer((request, response) => {
   const route = content.get(request.url) ?? (replayPages.has(request.url) ? ['text/plain', replayPages.get(request.url)] : null);
   if (!route) { response.writeHead(404).end(); return; }
   response.writeHead(200, {
-    'Content-Type': route[0],
+    'Content-Type': route[0] + '; charset=utf-8',
     'Cache-Control': 'no-store',
-    'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; object-src 'none'",
+    'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; object-src 'none'",
   }).end(route[1]);
 });
 await new Promise((resolve, reject) => {

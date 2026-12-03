@@ -1,6 +1,10 @@
+import { columnResizeHandle, normalizeColumnWidth } from './workbook-table.js';
+import { installCellTooltips } from './workbook-cell-tooltip.js';
+import { orderedColumns, moveColumn, isColumnReadOnly, frozenColumnKeys } from './workbook-columns.js';
+import { emptyWorkbook, isClosedTask, mergeSourcePage, finishActiveRefresh, removeSourceRows, mergeClosedHistory, pageWindow } from './workbook-refresh.js';
 import { chartSeries, weekLabel, drawGraph } from './workbook-charts.js';
 import { fetchTaskPage, pivotTasks, closedSinceDate } from './workbook-data.js';
-import { workbookStorage } from './workbook-store.js';
+import { workbookStorage, workbookStorageBatch } from './workbook-store.js';
 import { assignWorksheetSlots } from './workbook-addresses.js';
 import { applyCellCommand, recordCellChanges } from './workbook-history.js';
 import { calculateWorksheet, columnAddress } from './workbook-formulas.js';
@@ -14,6 +18,10 @@ const formats = [
   ['', 'General'], ['integer', 'Whole number'], ['decimal', 'Two decimal places'], ['percent', 'Percentage'],
 ];
 let scope = 'true';
+let keepClosedHistory = false;
+let historyBook = emptyWorkbook();
+let historyPage = 0;
+let retiredRows = [];
 let book;
 let busy = false;
 let page = 0;
@@ -28,6 +36,9 @@ let fetchController;
 let loadError = "";
 let preferenceWrites = Promise.resolve();
 let editingColumnKey = null;
+let resizingColumn = false;
+let renderAfterResize = false;
+const hideCellTooltip = installCellTooltips([$('grid'), $('history-grid')]);
 let chartSettings = { 'chart-column': '' };
 
 function el(tag, content) {
@@ -44,14 +55,27 @@ function report(message) {
   $('workbook-status').textContent = message;
 }
 
-function persist() {
-  worksheetSlots();
-  const snapshot = structuredClone(book);
-  const key = scope;
-  const write = writes.catch(() => {}).then(() => workbookStorage(key, snapshot));
+function queueUpdates(entries) {
+  const snapshot = structuredClone(entries);
+  const write = writes.catch(() => {}).then(() => workbookStorageBatch(snapshot));
   writes = write;
   write.catch((error) => report(`Workbook changes could not be stored: ${error.message}`));
   return write;
+}
+
+function persist() {
+  worksheetSlots();
+  return queueUpdates([[scope, book]]);
+}
+
+function trimUndoHistory() {
+  const custom = new Set(book.custom.map(({ key }) => key));
+  const source = new Set(book.rows.map(({ id }) => id));
+  const manual = new Set(book.manual.map(({ id }) => id));
+  for (const stack of [undoStack, redoStack]) {
+    const valid = stack.map((command) => command.filter(({ row, key }) => manual.has(row) || (source.has(row) && custom.has(key)))).filter((command) => command.length);
+    stack.splice(0, stack.length, ...valid);
+  }
 }
 
 async function run(action) {
@@ -81,13 +105,12 @@ function resetFilters() {
 }
 
 function visibleColumns() {
-  return [...book.columns, ...book.custom].filter(({ key }) => !book.hidden?.includes(key));
+  return orderedColumns([...book.columns, ...book.custom], book.columnOrder).filter(({ key }) => !book.hidden?.includes(key));
 }
 
-function rememberView() {
+function currentViewSettings() {
   const columns = visibleColumns();
-  const key = `view:${scope}`;
-  const settings = {
+  return {
     view, pageSize, chartSettings: { ...chartSettings }, search: $('search').value,
     sort: sort.flatMap(({ columnIndex, direction }) => columns[columnIndex] ? [{ key: columns[columnIndex].key, direction }] : []),
     filters: columns.map(({ key }, index) => ({
@@ -96,6 +119,11 @@ function rememberView() {
       values: Object.hasOwn(selections, index) ? [...selections[index]] : null,
     })),
   };
+}
+
+function rememberView() {
+  const key = `view:${scope}`;
+  const settings = currentViewSettings();
   preferenceWrites = preferenceWrites.catch(() => {}).then(() => workbookStorage(key, settings));
   preferenceWrites.catch((error) => report(`View settings could not be saved: ${error.message}`));
 }
@@ -128,10 +156,18 @@ function loadScope() {
 
 async function loadScopeData() {
   await Promise.allSettled([writes, preferenceWrites]);
-  const selectedScope = $('scope').value;
-  const [savedBook, settings] = await Promise.all([workbookStorage(selectedScope), workbookStorage(`view:${selectedScope}`)]);
-  book = savedBook ?? { columns: [], rows: [], custom: [], manual: [], edits: {}, next: null, total: null };
-  scope = selectedScope;
+  scope = 'true';
+  const [savedBook, settings, historyOptions] = await Promise.all([
+    workbookStorage(scope), workbookStorage(`view:${scope}`), workbookStorage('history-options'),
+  ]);
+  book = savedBook ?? emptyWorkbook();
+  keepClosedHistory = historyOptions?.enabled === true;
+  $('keep-closed-history').checked = keepClosedHistory;
+  historyBook = keepClosedHistory ? await workbookStorage('false') ?? emptyWorkbook() : emptyWorkbook();
+  if (!keepClosedHistory) await queueUpdates([['false', null], ['view:false', null]]);
+  const knownClosed = removeSourceRows(book, new Set(book.rows.filter(isClosedTask).map(({ id }) => id)));
+  if (keepClosedHistory) retiredRows.push(...knownClosed);
+  if (knownClosed.length) await persist();
   undoStack.length = redoStack.length = 0;
   restoreView(settings);
   showCoverage();
@@ -148,34 +184,55 @@ async function refreshBothTaskLists(taskScopes = ['true', 'false']) {
   render();
   let failure;
   try {
-    for (const taskScope of taskScopes) {
+    for (const taskScope of taskScopes.filter((value) => value === 'true' || keepClosedHistory)) {
       const since = taskScope === 'false' ? ($('inactive-range').value === 'all' ? null : closedSinceDate()) : null;
+      const seen = new Set();
+      const fetchedIds = new Set();
       let next = 1;
-      let first = true;
+      let complete = false;
       try {
-      while (next != null && !signal.aborted) {
-        report(`Loading ${taskScope === 'true' ? 'active' : 'inactive'} tickets at row ${next}…`);
-        const data = await fetchTaskPage(taskScope === 'true', next, AbortSignal.any([signal, AbortSignal.timeout(45000)]), since);
-        if (data.next != null && data.next <= next) throw new Error('ServiceNow pagination did not advance.');
-        // Use the current worksheet so edits made during loading are retained.
-        const target = taskScope === scope ? book : await workbookStorage(taskScope)
-          ?? { columns: [], rows: [], custom: [], manual: [], edits: {} };
-        const rows = new Map((first ? [] : target.rows).map((row) => [row.id, row]));
-        for (const row of data.rows) rows.set(row.id, row);
-        Object.assign(target, { rows: [...rows.values()], columns: data.columns, total: data.total,
-          next: data.next, closedSince: since, refreshedAt: new Date().toISOString() });
-        await workbookStorage(taskScope, structuredClone(target));
-        if (taskScope === scope) { book = target; render(); }
-        next = data.next;
-        first = false;
-      }
+        while (next != null && !signal.aborted) {
+          report(`Loading ${taskScope === 'true' ? 'active tickets' : 'closed-ticket history'} at row ${next}…`);
+          const data = await fetchTaskPage(taskScope === 'true', next, AbortSignal.any([signal, AbortSignal.timeout(45000)]), since);
+          if (signal.aborted) break;
+          if (data.next != null && data.next <= next) throw new Error('ServiceNow pagination did not advance.');
+          for (const { id } of data.rows) fetchedIds.add(id);
+          if (taskScope === 'true') {
+            const closed = removeSourceRows(book, new Set(data.rows.filter(isClosedTask).map(({ id }) => id)));
+            for (const id of mergeSourcePage(book, data)) seen.add(id);
+            if (keepClosedHistory) retiredRows.push(...closed);
+            trimUndoHistory();
+            await persist();
+          } else {
+            const confirmedClosed = removeSourceRows(book, new Set(data.rows.map(({ id }) => id)));
+            retiredRows.push(...confirmedClosed);
+            trimUndoHistory();
+            mergeClosedHistory(historyBook, data, book, retiredRows);
+            historyBook.closedSince = since;
+            historyBook.refreshedAt = new Date().toISOString();
+            await queueUpdates([['true', book], ['false', historyBook]]);
+          }
+          render();
+          next = data.next;
+          complete = next === null;
+        }
+        if (taskScope === 'true' && complete && !signal.aborted) {
+          if (fetchedIds.size !== book.total) throw new Error('The ticket list changed while loading. Refresh again to finish reconciling removed tickets.');
+          const removed = finishActiveRefresh(book, seen);
+          book.refreshedAt = new Date().toISOString();
+          if (keepClosedHistory) {
+            retiredRows.push(...removed);
+            removeSourceRows(historyBook, seen);
+          } else retiredRows = [];
+          trimUndoHistory();
+          await queueUpdates([['true', book], ['false', keepClosedHistory ? historyBook : null]]);
+          render();
+        }
       } catch (error) {
         if (!signal.aborted) failure = error.message;
       }
       if (signal.aborted) break;
     }
-  } catch (error) {
-    if (!signal.aborted) failure = error.message;
   } finally {
     fetchController = undefined;
     $('inactive-range').disabled = false;
@@ -222,7 +279,13 @@ function fetchPage(replace, remaining = false) {
         report(`Fetching ServiceNow tasks at row ${next.toLocaleString()}…`);
         const data = await fetchTaskPage(scope === 'true', next, AbortSignal.any([signal, AbortSignal.timeout(45000)]), book.closedSince);
         if (data.next != null && data.next <= next) throw new Error('ServiceNow pagination did not advance.');
-        for (const row of data.rows) merged.set(row.id, row);
+        mergeSourcePage(book, data);
+        trimUndoHistory();
+        const refreshed = new Map(book.rows.map((row) => [row.id, row]));
+        for (const row of data.rows) {
+          if (isClosedTask(row)) merged.delete(row.id);
+          else merged.set(row.id, refreshed.get(row.id));
+        }
         for (const column of data.columns) columns.set(column.key, column);
         next = book.next = data.next;
         book.total = data.total;
@@ -252,6 +315,8 @@ function option(value, label = value) {
 
 function render() {
   if (!book) return;
+  if (resizingColumn) { renderAfterResize = true; return; }
+  hideCellTooltip();
   updateHistoryButtons();
   $('fetch').disabled = busy || !!fetchController;
   $('more').disabled = $('fetch-remaining').disabled = busy || !!fetchController || book.next === null;
@@ -262,7 +327,8 @@ function render() {
   $('loaded-count').textContent = book.rows.length.toLocaleString();
   $('matching-count').textContent = filtered.length.toLocaleString();
   $('local-count').textContent = book.manual.length.toLocaleString();
-  $('history-control').hidden = scope !== 'false';
+  $('history-control').hidden = !keepClosedHistory;
+  $('keep-closed-history').disabled = busy || !!fetchController;
   $('sync-state').textContent = fetchController ? 'Loading tickets…' : loadError ? 'Refresh incomplete' : book.total == null ? 'Ready to connect' : book.next == null ? 'Up to date' : 'More tickets available';
   $('load-progress').hidden = !fetchController;
   $('load-progress').max = Math.max(1, book.total ?? 1);
@@ -282,16 +348,21 @@ function render() {
     select.value = columns.some(({ key }) => key === chartSettings[id]) ? chartSettings[id] : '';
   }
   $('chart-value').disabled = $('chart-aggregation').value === 'Count';
-  if (view === 'sheet') renderSheet(columns, filtered);
+  if (view === 'sheet') { renderSheet(columns, filtered); renderClosedHistory(); }
   if (view === 'charts') renderCharts(filtered);
 }
 
 function updateHistoryButtons() {
-  $('undo-edit').disabled = !undoStack.length;
-  $('redo-edit').disabled = !redoStack.length;
+  const editable = (stack) => stack.length && stack.at(-1).every(({ key }) => !isColumnReadOnly(book, key));
+  $('undo-edit').disabled = !editable(undoStack);
+  $('redo-edit').disabled = !editable(redoStack);
 }
 
 function editCells(changes) {
+  if (changes.some(([, key]) => isColumnReadOnly(book, key))) {
+    report('This column is read only. Change its setting in Column settings to edit it.');
+    return;
+  }
   const command = recordCellChanges(book.edits, changes);
   if (!command.length) return;
   undoStack.push(command);
@@ -304,8 +375,9 @@ function editCells(changes) {
 function replayEdit(undo) {
   const stack = undo ? undoStack : redoStack;
   const opposite = undo ? redoStack : undoStack;
-  const command = stack.pop();
-  if (!command) return;
+  const command = stack.at(-1);
+  if (!command || command.some(({ key }) => isColumnReadOnly(book, key))) return;
+  stack.pop();
   applyCellCommand(book.edits, command, undo);
   opposite.push(command);
   persist();
@@ -346,21 +418,26 @@ function worksheetSlots() {
 }
 
 function renderSheet(columns, filtered) {
-  const maxPage = Math.max(0, Math.ceil(filtered.length / pageSize) - 1);
-  page = Math.min(page, maxPage);
+  const window = pageWindow(filtered.length, page, $('page-size').value);
+  pageSize = window.size;
+  page = window.page;
+  $('page-size').value = String(pageSize);
   $('previous').disabled = page === 0;
-  $('next').disabled = page === maxPage;
-  $('page').textContent = `Page ${page + 1} of ${maxPage + 1} · ${filtered.length} matching rows`;
+  $('next').disabled = page === window.last;
+  $('page').textContent = `Showing ${filtered.length ? window.start + 1 : 0}–${window.end} of ${filtered.length} matching rows · Page ${page + 1} of ${window.last + 1}`;
   const grid = $('grid');
   const active = document.activeElement?.dataset.columnSearch;
   const caret = active === undefined ? null : document.activeElement.selectionStart;
   const left = grid.scrollLeft;
   const table = el('table');
-  table.className = book.freezeFirstColumn ? 'worksheet-table freeze-first-column' : 'worksheet-table';
+  table.className = 'worksheet-table';
   const head = table.createTHead().insertRow();
-  head.append(el('th', 'Row actions'));
+  const rowHeading = el('th', 'Worksheet row');
+  rowHeading.title = 'Stable worksheet addresses for formulas; the footer shows the number of visible rows.';
+  head.append(rowHeading);
   columns.forEach((column, index) => {
     const th = el('th');
+    th.dataset.columnKey = column.key;
     th.style.setProperty('--column-width', columnWidth(column.key) + 'px');
     th.scope = 'col';
     const priority = sort.findIndex(({ columnIndex }) => columnIndex === index);
@@ -369,6 +446,7 @@ function renderSheet(columns, filtered) {
     const address = columnAddress(book.columnAddresses.indexOf(column.key));
     const marker = priority >= 0 ? ` ${direction === 'asc' ? '↑' : '↓'}${priority + 1}` : '';
     const button = el('button', `${address} · ${column.label}${marker}`);
+    button.className = 'column-sort';
     button.title = 'Click to sort. Shift-click to add or change this sort level.';
     button.onclick = (event) => {
       const next = nextSort(event.shiftKey ? sort[priority] : sort[0], index);
@@ -393,11 +471,11 @@ function renderSheet(columns, filtered) {
     picker.setAttribute('aria-haspopup', 'dialog');
     picker.setAttribute('aria-label', `Filter ${column.label} values`);
     picker.onclick = () => openValueFilter(evaluatedRows(), column, index);
-    th.append(button, search, picker);
+    th.append(button, search, picker, makeResizeHandle(column));
     head.append(th);
   });
   const body = table.createTBody();
-  const visibleRows = filtered.slice(page * pageSize, (page + 1) * pageSize);
+  const visibleRows = filtered.slice(window.start, window.end);
   for (const [rowIndex, row] of visibleRows.entries()) {
     const tr = body.insertRow();
     const hide = el('button', 'Hide');
@@ -412,6 +490,7 @@ function renderSheet(columns, filtered) {
     tr.insertCell().append(el('span', `${row._sheetRow} `), hide);
     for (const [columnIndex, column] of columns.entries()) {
       const cell = tr.insertCell();
+      cell.dataset.columnKey = column.key;
       cell.style.setProperty('--column-width', columnWidth(column.key) + 'px');
       const value = row[column.key] ?? '';
       const input = el(column.options?.length ? 'select' : 'input');
@@ -422,6 +501,12 @@ function renderSheet(columns, filtered) {
       }
       input.value = source;
       input.setAttribute('aria-label', column.label);
+      const readOnly = isColumnReadOnly(book, column.key);
+      if (input.tagName === 'SELECT') input.disabled = readOnly;
+      else input.readOnly = readOnly;
+      input.setAttribute('aria-readonly', String(readOnly));
+      cell.classList.toggle('readonly-cell', readOnly);
+      if (readOnly) input.setAttribute('aria-description', 'Read only. Change in Column settings to edit.');
       input.dataset.sheetCell = '';
       input.onkeydown = (event) => {
         if (event.isComposing || event.ctrlKey || event.metaKey) return;
@@ -439,6 +524,14 @@ function renderSheet(columns, filtered) {
         } else {
           return;
         }
+        // Disabled dropdowns cannot receive focus. Skip them without trapping Tab.
+        while (nextRow >= 0 && nextRow < filtered.length && columns[nextColumn]?.options?.length && isColumnReadOnly(book, columns[nextColumn].key)) {
+          if (event.key === 'Tab') {
+            nextColumn += event.shiftKey ? -1 : 1;
+            if (nextColumn === columns.length) { nextColumn = 0; nextRow++; }
+            if (nextColumn < 0) { nextColumn = columns.length - 1; nextRow--; }
+          } else nextRow += event.shiftKey || event.key === 'ArrowUp' ? -1 : 1;
+        }
         if (nextRow < 0 || nextRow >= filtered.length) return;
         event.preventDefault();
         const nextPage = Math.floor(nextRow / pageSize);
@@ -453,6 +546,7 @@ function renderSheet(columns, filtered) {
         if (editor?.tagName === 'INPUT') editor.select();
       };
       input.onchange = () => {
+        if (isColumnReadOnly(book, column.key)) { input.value = source; return; }
         editCells([[row._id, column.key, input.value]]);
         const byId = new Map(evaluatedRows().map((entry) => [entry._id, entry]));
         for (const output of $('grid').querySelectorAll('output[data-field]')) {
@@ -473,8 +567,8 @@ function renderSheet(columns, filtered) {
         for (const [r, cells] of block.entries()) {
           for (const [c, entry] of cells.entries()) {
             const field = columns[columnIndex + c];
-            if (!targets[r] || !field || (entry && field.options?.length && !field.options.includes(entry))) {
-              report('Paste exceeds the visible columns or matching rows, or contains a value outside the column’s allowed options.');
+            if (!targets[r] || !field || isColumnReadOnly(book, field.key) || (entry && field.options?.length && !field.options.includes(entry))) {
+              report('Paste exceeds the visible columns or matching rows, includes a read-only column, or contains a value outside the column’s allowed options.');
               return;
             }
             changes.push([targets[r]._id, field.key, entry]);
@@ -499,6 +593,7 @@ function renderSheet(columns, filtered) {
     empty.textContent = book.total == null ? 'Your tickets will appear here as they load. Sign in to GSEP, then select Refresh tickets if loading does not start.' : filtered.length === 0 && (book.rows.length + book.manual.length > 0) ? 'No tickets match your filters. Clear filters or try a different search.' : 'No tickets in this task list.';
   }
   grid.replaceChildren(table);
+  applyFrozenColumns();
   grid.scrollLeft = left;
   if (active !== undefined) {
     const search = grid.querySelector(`[data-column-search="${active}"]`);
@@ -506,6 +601,86 @@ function renderSheet(columns, filtered) {
     if (caret != null) search?.setSelectionRange(caret, caret);
   }
 }
+
+function applyFrozenColumns() {
+  const table = $('grid').querySelector('table');
+  if (!table?.tHead) return;
+  const columns = visibleColumns();
+  const frozen = new Set(frozenColumnKeys(book, columns[0]?.key));
+  let left = 0;
+  columns.forEach(({ key }, index) => {
+    const header = table.tHead.rows[0]?.cells[index + 1];
+    if (!header) return;
+    const cells = [header, ...[...table.tBodies[0].rows].map((row) => row.cells[index + 1]).filter(Boolean)];
+    for (const cell of cells) {
+      cell.classList.toggle('frozen-column', frozen.has(key));
+      if (frozen.has(key)) cell.style.left = `${left}px`;
+      else cell.style.removeProperty('left');
+    }
+    if (frozen.has(key)) left += header.getBoundingClientRect().width;
+  });
+}
+new ResizeObserver(() => { if (book && view === 'sheet') applyFrozenColumns(); }).observe($('grid'));
+
+function renderClosedHistory() {
+  $('closed-history').hidden = !keepClosedHistory;
+  if (!keepClosedHistory) { $('history-grid').replaceChildren(); return; }
+  const columns = orderedColumns([...historyBook.columns, ...historyBook.custom], book.columnOrder).filter(({ key }) => !book.hidden?.includes(key));
+  const rows = historyBook.rows.map(({ id, values }) => ({ ...values, ...historyBook.edits[id] }));
+  const filtered = applyTableState(rows, columns, { globalSearch: $('search').value });
+  const window = pageWindow(filtered.length, historyPage, pageSize);
+  historyPage = window.page;
+  const table = el('table');
+  table.className = 'history-table';
+  const header = table.createTHead().insertRow();
+  for (const column of columns) {
+    const th = el('th');
+    th.dataset.columnKey = column.key;
+    th.style.setProperty('--column-width', columnWidth(column.key) + 'px');
+    const label = el('span', column.label);
+    label.className = 'history-column-label';
+    th.append(label, makeResizeHandle(column));
+    header.append(th);
+  }
+  const body = table.createTBody();
+  for (const row of filtered.slice(window.start, window.end)) {
+    const tr = body.insertRow();
+    for (const { key } of columns) {
+      const cell = tr.insertCell();
+      cell.dataset.columnKey = key;
+      cell.style.setProperty('--column-width', columnWidth(key) + 'px');
+      const content = el('span', row[key] ?? '');
+      content.className = 'history-cell-content';
+      cell.append(content);
+    }
+  }
+  if (!filtered.length) {
+    const cell = body.insertRow().insertCell();
+    cell.colSpan = Math.max(1, columns.length);
+    cell.textContent = 'No closed tickets in saved history. Refresh tickets to load history from GSEP.';
+  }
+  $('history-grid').replaceChildren(table);
+  $('history-page').textContent = `Showing ${filtered.length ? window.start + 1 : 0}–${window.end} of ${filtered.length} closed rows · Page ${historyPage + 1} of ${window.last + 1}`;
+  $('history-previous').disabled = historyPage === 0;
+  $('history-next').disabled = historyPage === window.last;
+}
+
+bind('history-previous', 'click', () => { historyPage--; renderClosedHistory(); });
+bind('history-next', 'click', () => { historyPage++; renderClosedHistory(); });
+bind('keep-closed-history', 'change', async () => {
+  if (fetchController || busy) { $('keep-closed-history').checked = keepClosedHistory; return; }
+  const enabled = $('keep-closed-history').checked;
+  await run(async () => {
+    const nextHistory = enabled ? historyBook : emptyWorkbook();
+    await queueUpdates([['history-options', { enabled }], ['false', enabled ? nextHistory : null], ['view:false', null]]);
+    keepClosedHistory = enabled;
+    historyBook = nextHistory;
+    historyPage = 0;
+    if (!enabled) retiredRows = [];
+  });
+  $('keep-closed-history').checked = keepClosedHistory;
+  if (enabled && keepClosedHistory) refreshBothTaskLists();
+});
 
 function openValueFilter(rows, column, index) {
   const items = uniqueColumnValues(rows, column);
@@ -680,19 +855,22 @@ document.getElementById('close-workbook').addEventListener('click', () => {
 });
 bind('undo-edit', 'click', () => replayEdit(true));
 bind('redo-edit', 'click', () => replayEdit(false));
-bind('fetch', 'click', () => refreshBothTaskLists([scope]));
+bind('fetch', 'click', () => refreshBothTaskLists());
 bind('more', 'click', () => fetchPage(false));
 bind('fetch-remaining', 'click', () => fetchPage(false, true));
 bind('stop-fetch', 'click', () => fetchController?.abort());
 bind('search', 'input', () => { page = 0; rememberView(); render(); });
 bind('clear', 'click', () => { resetFilters(); rememberView(); render(); });
-bind('page-size', 'change', () => {
+function changePageSize() {
   const selected = Number($('page-size').value);
   pageSize = pageSizes.includes(selected) ? selected : 25;
   page = 0;
   rememberView();
+  historyPage = 0;
   render();
-});
+}
+bind('page-size', 'input', changePageSize);
+bind('page-size', 'change', changePageSize);
 bind('previous', 'click', () => { page--; render(); });
 bind('next', 'click', () => { page++; render(); });
 bind('add-row', 'click', () => {
@@ -718,14 +896,39 @@ bind('restore-rows', 'click', () => {
   persist();
   render();
 });
+function setColumnOrder(order, key, focusControl = 'position') {
+  const settings = currentViewSettings();
+  book.columnOrder = order;
+  // Filters and sorting belong to field keys, even when display positions move.
+  restoreView(settings);
+  persist();
+  rememberView();
+  render();
+  renderColumnSettings();
+  const columns = orderedColumns([...book.columns, ...book.custom], book.columnOrder);
+  const index = columns.findIndex((column) => column.key === key);
+  const column = columns[index];
+  $('column-order-status').textContent = column ? `${column.label} moved to position ${index + 1} of ${columns.length}.` : 'Default column order restored.';
+  const row = [...$('column-list').children].find((row) => row.dataset.columnKey === key);
+  const control = row?.querySelector(`[data-order-control="${focusControl}"]`);
+  (control?.disabled ? row?.querySelector('[data-order-control="position"]') : control)?.focus();
+  row?.scrollIntoView({ block: 'nearest' });
+}
+
+bind('reset-column-order', 'click', () => {
+  setColumnOrder([], null);
+  $('reset-column-order').focus();
+});
+
 function renderColumnSettings() {
   const list = $('column-list');
   list.replaceChildren();
-  $('freeze-first-column').checked = Boolean(book.freezeFirstColumn);
-  for (const column of [...book.columns, ...book.custom]) {
+  const columns = orderedColumns([...book.columns, ...book.custom], book.columnOrder);
+  for (const [index, column] of columns.entries()) {
     const label = el('label');
     const checkbox = el('input');
     checkbox.type = 'checkbox';
+    checkbox.setAttribute('aria-label', `Show ${column.label}`);
     checkbox.checked = !book.hidden?.includes(column.key);
     checkbox.onchange = () => {
       const hidden = new Set(book.hidden);
@@ -736,6 +939,7 @@ function renderColumnSettings() {
       rememberView();
       persist();
       render();
+      row.classList.toggle('column-is-hidden', !checkbox.checked);
     };
     label.append(checkbox, document.createTextNode(column.label));
     const format = el('select');
@@ -750,25 +954,61 @@ function renderColumnSettings() {
     };
     const row = el('div');
     row.className = 'workbook-column-setting';
-    row.append(label, format);
-    const widthLabel = el('label', 'Width (px) ');
-    const width = el('input');
-    width.type = 'number';
-    width.min = '90';
-    width.max = '600';
-    width.value = columnWidth(column.key);
-    width.setAttribute('aria-label', `Width for ${column.label}`);
-    width.onchange = () => {
-      const value = width.valueAsNumber;
-      if (!Number.isFinite(value)) { width.value = columnWidth(column.key); return; }
-      book.widths ??= {};
-      book.widths[column.key] = Math.min(600, Math.max(90, Math.round(value)));
-      width.value = columnWidth(column.key);
-      persist();
-      render();
-    };
-    widthLabel.append(width);
-    row.append(widthLabel);
+    row.classList.toggle('column-is-hidden', !checkbox.checked);
+    row.dataset.columnKey = column.key;
+    const identity = el('div');
+    identity.className = 'column-identity';
+    const kind = el('span', book.custom.includes(column) ? 'Custom column' : 'ServiceNow column');
+    kind.className = 'column-kind';
+    identity.append(label, kind);
+    const ordering = el('div');
+    ordering.className = 'column-order-controls';
+    const position = el('select');
+    position.setAttribute('aria-label', `Position for ${column.label}`);
+    position.dataset.orderControl = 'position';
+    position.append(...columns.map((_, i) => option(String(i), String(i + 1))));
+    position.value = String(index);
+    position.onchange = () => setColumnOrder(moveColumn(columns, column.key, Number(position.value)), column.key);
+    const positionLabel = el('label', 'Position ');
+    positionLabel.append(position);
+    ordering.append(positionLabel);
+    for (const [direction, delta, symbol] of [['up', -1, '↑'], ['down', 1, '↓']]) {
+      const move = el('button', symbol);
+      move.type = 'button';
+      move.className = 'button column-move';
+      move.dataset.orderControl = direction;
+      move.setAttribute('aria-label', `Move ${column.label} ${direction}`);
+      move.title = `Move ${direction}`;
+      move.disabled = index + delta < 0 || index + delta >= columns.length;
+      move.onclick = () => setColumnOrder(moveColumn(columns, column.key, index + delta), column.key, direction);
+      ordering.append(move);
+    }
+    const formatLabel = el('label', 'Format ');
+    formatLabel.append(format);
+    const behavior = el('div');
+    behavior.className = 'column-behavior';
+    for (const [setting, text] of [['freeze', 'Freeze'], ['readonly', 'Read only']]) {
+      const toggle = el('input');
+      toggle.type = 'checkbox';
+      toggle.setAttribute('aria-label', `${text} ${column.label}`);
+      toggle.checked = setting === 'freeze'
+        ? frozenColumnKeys(book, visibleColumns()[0]?.key).includes(column.key)
+        : isColumnReadOnly(book, column.key);
+      toggle.onchange = () => {
+        if (setting === 'freeze') {
+          const frozen = new Set(frozenColumnKeys(book, visibleColumns()[0]?.key));
+          if (toggle.checked) frozen.add(column.key); else frozen.delete(column.key);
+          book.frozenColumns = [...frozen];
+          delete book.freezeFirstColumn;
+        } else (book.columnReadOnly ??= {})[column.key] = toggle.checked;
+        persist();
+        render();
+      };
+      const toggleLabel = el('label');
+      toggleLabel.append(toggle, document.createTextNode(text));
+      behavior.append(toggleLabel);
+    }
+    row.append(ordering, identity, behavior, formatLabel);
     if (book.custom.includes(column)) {
       const edit = el('button', 'Edit');
       edit.type = 'button';
@@ -776,18 +1016,44 @@ function renderColumnSettings() {
       edit.setAttribute('aria-label', `Edit ${column.label}`);
       edit.onclick = () => openColumnEditor(column);
       row.append(edit);
+    } else {
+      const placeholder = el('span');
+      placeholder.className = 'column-edit-placeholder';
+      placeholder.setAttribute('aria-hidden', 'true');
+      row.append(placeholder);
     }
     list.append(row);
   }
 }
 function columnWidth(key) {
-  return book.widths?.[key] ?? 160;
+  return normalizeColumnWidth(book.widths?.[key] ?? 160);
 }
-bind('freeze-first-column', 'change', () => {
-  book.freezeFirstColumn = $('freeze-first-column').checked;
-  persist();
-  render();
-});
+
+function makeResizeHandle(column) {
+  return columnResizeHandle(column, {
+    getWidth: () => columnWidth(column.key),
+    resize: (width) => {
+      (book.widths ??= {})[column.key] = width;
+      for (const cell of document.querySelectorAll('.workbook-grid [data-column-key]')) {
+        if (cell.dataset.columnKey !== column.key) continue;
+        cell.style.setProperty('--column-width', width + 'px');
+        cell.querySelector('.column-resize-handle')?.setAttribute('aria-valuenow', width);
+      }
+      applyFrozenColumns();
+    },
+    commit: () => { persist(); },
+    start: () => {
+      hideCellTooltip();
+      resizingColumn = true;
+      document.body.classList.add('resizing-column');
+    },
+    finish: () => {
+      resizingColumn = false;
+      document.body.classList.remove('resizing-column');
+      if (renderAfterResize) { renderAfterResize = false; render(); }
+    },
+  });
+}
 bind('manage-columns', 'click', () => {
   renderColumnSettings();
   $('columns-dialog').showModal();

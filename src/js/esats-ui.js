@@ -126,9 +126,9 @@ async function refreshEsatsData() {
     if (state.snapshot.metadata.detailErrors) toast(`${state.snapshot.metadata.detailErrors} application detail requests were unavailable; available data was saved.`);
     else toast('ESATS daily data refresh completed.');
   } catch (error) {
-    const waitingForToken = /sign-in\/token|http 401|http 403/i.test(error.message);
-    refs['sync-status'].textContent = waitingForToken ? 'Waiting for ESATS sign-in/token.' : `Unable to refresh ESATS data: ${error.message}`;
-    toast(waitingForToken ? 'Sign in to ESATS, then use Refresh Data.' : 'Refresh failed. Confirm corporate-network access, then try again.');
+    const waitingForToken = /saved ESATS token|sign-in\/token|http 401|http 403/i.test(error.message);
+    refs['sync-status'].textContent = waitingForToken ? 'ESATS sign-in is needed to save or renew the token.' : `Unable to refresh ESATS data: ${error.message}`;
+    toast(waitingForToken ? 'Open ESATS and sign in once, then use Refresh Data here. The ESATS tab can be closed afterward.' : 'Refresh failed. Confirm corporate-network access, then try again.');
     if (!state.snapshot.applications.length) renderEmptyDashboard();
   } finally {
     state.syncing = false;
@@ -301,36 +301,13 @@ function renderEsatsConfigurationForm(organizations, inventoryStatus, directAppl
   refs['config-modal-footer'].replaceChildren(el('div', { class: 'toolbar-group' }, importInput, importButton, exportButton, copyButton), saveButton);
 }
 
-function requestEsatsToken() {
-  return new Promise((resolve, reject) => {
-    const requestId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-    const timeout = setTimeout(() => {
-      removeEventListener('message', receive);
-      reject(new Error('Waiting for ESATS sign-in/token.'));
-    }, 5000);
-    function receive(event) {
-      const message = event.data;
-      const fromCentralHub = event.source === parent && event.origin === location.origin && message?.source === 'aca-central-hub' && message.type === 'esats-token';
-      const fromEsatsHost = event.source === parent && event.origin === 'https://esats.web.boeing.com' && message?.source === 'aca-esats-host' && message.type === 'auth-token';
-      if ((!fromCentralHub && !fromEsatsHost) || message.version && message.version !== 1) return;
-      if (message.requestId !== requestId) return;
-      clearTimeout(timeout);
-      removeEventListener('message', receive);
-      const token = String(message.token ?? '').trim().replace(/^Bearer\s+/i, '');
-      if (!token) reject(new Error(message.error || 'Waiting for ESATS sign-in/token.'));
-      else resolve(token);
-    }
-    addEventListener('message', receive);
-    if (parent === window) {
-      (globalThis.browser ?? globalThis.chrome).runtime.sendMessage({ source: 'aca-central-hub', type: 'get-esats-token', requestId }).then((response) => {
-        receive({ source: parent, origin: location.origin, data: { source: 'aca-central-hub', type: 'esats-token', requestId, ...response } });
-      }).catch((error) => receive({ source: parent, origin: location.origin, data: { source: 'aca-central-hub', type: 'esats-token', requestId, token: '', error: error.message } }));
-    } else if (/^(chrome|moz)-extension:\/\//.test(document.referrer ? new URL(document.referrer).origin : '')) {
-      parent.postMessage({ source: 'aca-esats-dashboard', version: 1, type: 'request-auth-token', requestId }, new URL(document.referrer).origin);
-    } else {
-      parent.postMessage({ source: 'aca-esats-dashboard', version: 1, type: 'request-auth-token', requestId }, '*');
-    }
+async function requestEsatsToken() {
+  const response = await (globalThis.browser ?? globalThis.chrome).runtime.sendMessage({
+    source: 'aca-central-hub', type: 'get-esats-token',
   });
+  const token = String(response?.token ?? '').trim().replace(/^Bearer\s+/i, '');
+  if (!response?.ok || !token) throw new Error(response?.error || 'No saved ESATS token. Open ESATS and sign in once, then refresh here.');
+  return token;
 }
 
 function applySnapshot() {

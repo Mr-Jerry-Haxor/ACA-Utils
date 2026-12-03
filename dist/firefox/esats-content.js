@@ -102,20 +102,32 @@
   addEventListener('message', (event) => {
     if (event.source !== frame?.contentWindow || event.data?.source !== 'aca-esats-dashboard') return;
     if (event.data.type === 'close') closeDashboard();
-    if (event.data.version === 1 && event.data.type === 'request-auth-token' && typeof event.data.requestId === 'string') {
-      const token = String(localStorage.getItem('esatsToken') ?? '').trim().replace(/^Bearer\s+/i, '');
-      frame.contentWindow.postMessage({
-        source: 'aca-esats-host', version: 1, type: 'auth-token', requestId: event.data.requestId, token,
-      }, new URL(api.runtime.getURL('/')).origin);
-    }
   });
 
-
-  api.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (message?.source !== 'aca-central-hub' || message.type !== 'read-esats-token') return undefined;
-    sendResponse({ token: String(localStorage.getItem('esatsToken') ?? '').trim().replace(/^Bearer\s+/i, '') });
-    return false;
+  let savedToken;
+  let savingToken = false;
+  async function captureEsatsToken() {
+    if (savingToken) return;
+    let token;
+    try { token = String(localStorage.getItem('esatsToken') ?? '').trim().replace(/^Bearer\s+/i, ''); }
+    catch { return; }
+    // An empty page during sign-in should not discard a previously saved token.
+    // Once this page has captured a token, propagate logout as well as renewal.
+    if (token === savedToken || (!token && savedToken === undefined)) return;
+    savingToken = true;
+    try {
+      const result = await api.runtime.sendMessage({ source: 'aca-esats-session', type: 'save-esats-token', token });
+      if (result?.ok) savedToken = token;
+    } catch { /* Retry on the next check after an extension reload. */ }
+    finally { savingToken = false; }
+  }
+  addEventListener('storage', (event) => {
+    if (event.key === 'esatsToken' || event.key === null) captureEsatsToken();
   });
+  addEventListener('focus', captureEsatsToken);
+  captureEsatsToken();
+  // Same-tab localStorage changes do not emit a storage event.
+  setInterval(captureEsatsToken, 2000);
 
   addButton();
   new MutationObserver(() => {

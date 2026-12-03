@@ -27,31 +27,40 @@
   }
   function polarisHeader(element) {
     while (element) {
-      const header = element.closest('sn-polaris-header, .sn-polaris-header');
+      const header = element.closest('sn-polaris-header, .sn-polaris-header, .polaris-header-controls');
       if (header) return header;
       element = element.getRootNode()?.host;
     }
     return null;
   }
   function addButton() {
-    if (launcher?.isConnected) return;
-    let search;
-    for (const root of roots()) {
-      // Search only within the Polaris header, including its nested shadow roots.
-      // Task-list and application navigation searches are separate controls.
-      search = [...root.querySelectorAll('.sn-polaris-search, sn-polaris-search, [role="search"], input[type="search"]')]
-        .find((element) => polarisHeader(element));
-      if (search) break;
+    const surfaces = roots();
+    // The Polaris search wrapper, rather than its nested input, is the flex
+    // item beside the utility menu in the header controls.
+    let search = surfaces.map((root) => root.querySelector('.polaris-header-controls > .search-container')).find(Boolean);
+    if (!search) {
+      for (const root of surfaces) {
+        search = [...root.querySelectorAll('.polaris-search, .sn-polaris-search, sn-polaris-search, [role="search"], input[type="search"]')]
+          .find((element) => polarisHeader(element));
+        if (search) {
+          search = search.closest('.search-container') || search;
+          break;
+        }
+      }
     }
     if (!search) return;
     navbar = polarisHeader(search);
+    if (launcher?.isConnected) {
+      if (launcher.parentNode !== search.parentNode || launcher.nextElementSibling !== search) search.before(launcher);
+      return;
+    }
     launcher = document.createElement('button');
     launcher.id = buttonId;
     launcher.type = 'button';
     launcher.title = 'Open ACA workbook';
     launcher.setAttribute('aria-label', 'Open ACA workbook');
     // Inline styling also works inside ServiceNow's shadow-root navigation.
-    launcher.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;gap:6px;margin-right:8px;padding:7px 10px;border:1px solid #829eae;border-radius:4px;background:#fff;color:#174e6c;cursor:pointer;font:600 13px sans-serif;white-space:nowrap';
+    launcher.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;align-self:center;flex:0 0 auto;box-sizing:border-box;width:auto;height:32px;gap:6px;margin:0 12px 0 0;padding:0 10px;border:1px solid #829eae;border-radius:4px;background:#fff;color:#174e6c;cursor:pointer;font:600 13px/1 sans-serif;white-space:nowrap;vertical-align:middle';
     launcher.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 3v18M15 9v12M3 15h18"/></svg><span>ACA workbook</span>';
     launcher.addEventListener('click', openWorkbook);
     search.before(launcher);

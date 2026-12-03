@@ -4,7 +4,8 @@
   "version": "1.0.0",
   "description": "Central Scorecard, ESATS, and GSEP dashboards.",
   "permissions": [
-    "tabs"
+    "tabs",
+    "storage"
   ],
   "host_permissions": [
     "https://scorecard-ui.tas-ewd.apps.boeing.com/*",

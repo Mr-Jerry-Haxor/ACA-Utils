@@ -15,7 +15,7 @@
   <main class="workbook-shell">
     <section class="source-panel" aria-label="Ticket source and loading">
       <div class="workbook-tools source-controls">
-        <label>Task list <select id="scope"><option value="true">Active tickets</option><option value="false">Inactive tickets</option></select></label>
+        <span class="source-label">Active tickets</span><input id="scope" type="hidden" value="true">
         <label id="history-control" hidden>Inactive history <select id="inactive-range"><option value="3">Previous 3 months + current month</option><option value="all">All closed tickets</option></select></label>
         <button id="fetch" class="button button-primary" type="button">Refresh tickets</button>
         <button id="stop-fetch" class="button" type="button" hidden>Stop loading</button>
@@ -51,6 +51,7 @@
           <button id="manage-columns" class="button" type="button">Column settings</button>
           <button id="restore-rows" class="button" type="button">Restore hidden rows</button>
         </div></details>
+        <label class="keep-history-option"><input id="keep-closed-history" type="checkbox"> Keep closed-ticket history</label>
         <div class="history-actions" role="group" aria-label="Edit history"><button id="undo-edit" class="button" type="button" disabled>Undo</button><button id="redo-edit" class="button" type="button" disabled>Redo</button></div>
       </div>
       <div id="grid" class="workbook-grid" tabindex="0" aria-label="Task worksheet"></div>
@@ -60,7 +61,13 @@
         <span id="page"></span>
         <button id="next" class="button" type="button">Next</button>
       </div>
-      <details class="worksheet-help"><summary>Keyboard shortcuts and formulas</summary><p>Tab / Shift+Tab moves across cells. Enter / Shift+Enter moves down or up in text cells. Click a heading to sort; Shift-click to add another sort level.</p><p>Use formulas such as =SUM(A1:A5). Column letters and worksheet row numbers identify each cell.</p></details>
+      <details class="worksheet-help"><summary>Table tips, keyboard shortcuts and formulas</summary><p>Drag the right edge of a column header to resize it. Widths save automatically. Hover over truncated cell data to read the full value.</p><p>Tab / Shift+Tab moves across cells. Enter / Shift+Enter moves down or up in text cells. Click a heading to sort; Shift-click to add another sort level.</p><p>Use formulas such as =SUM(A1:A5). Column letters and worksheet row numbers identify each cell.</p></details>
+      <section id="closed-history" class="closed-history" aria-labelledby="closed-history-title" hidden>
+        <h2 id="closed-history-title">Closed-ticket history</h2>
+        <p>Saved separately from active tickets. Search applies here; column filters and charts apply to the main table. Turning history off deletes the saved closed rows.</p>
+        <div id="history-grid" class="workbook-grid" tabindex="0" aria-label="Closed-ticket history table"></div>
+        <div class="workbook-tools workbook-pagination"><button id="history-previous" class="button" type="button">Previous</button><span id="history-page"></span><button id="history-next" class="button" type="button">Next</button></div>
+      </section>
     </section>
     <section id="charts" hidden aria-label="Task metrics">
       <details class="custom-chart-options" open><summary>Build a custom chart</summary><div class="workbook-tools">
@@ -83,11 +90,12 @@
       <div class="workbook-tools"><button id="save-column" class="button button-primary">Add column</button><button id="cancel-column" class="button" type="button">Cancel</button></div>
     </form>
   </dialog>
-  <dialog id="columns-dialog">
+  <dialog id="columns-dialog" aria-labelledby="columns-dialog-title" aria-describedby="columns-dialog-help">
     <form method="dialog">
-      <h2>Column settings</h2>
-      <p>Choose which columns are visible and how numeric values are displayed. Enter percentages as fractions, such as 0.25 for 25%.</p>
-      <label><input id="freeze-first-column" type="checkbox"> Freeze the first visible column</label>
+      <h2 id="columns-dialog-title">Column settings</h2>
+      <p id="columns-dialog-help">Choose a position to move a column directly, or use the arrows to move one place at a time. Set Freeze to keep a column visible while scrolling, and Read only to prevent edits. Drag column header edges in the table to set widths. Changes save automatically.</p>
+      <p class="column-settings-note">Short description is frozen by default. Fetched columns default to read only; custom columns stay editable. Hidden columns keep their place in this list. Column letters stay fixed so existing formulas keep working. Enter percentages as fractions, such as 0.25 for 25%.</p>
+      <div class="workbook-tools column-settings-toolbar"><button id="reset-column-order" class="button" type="button">Reset column order</button><span id="column-order-status" role="status" aria-live="polite"></span></div>
       <div id="column-list"></div>
       <button class="button" type="submit">Done</button>
     </form>
